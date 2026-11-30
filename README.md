@@ -3,14 +3,40 @@ Human-supervised AI grading assistant for projects, exams, homework, lab reports
 
 ## Set up on a new computer
 
-You need Git and Python 3.10 or newer. In PowerShell, from the folder that should
-hold AI Grader:
+You need Git and Python 3.10 or newer. Paste these lines into PowerShell (for
+example a Visual Studio Code terminal), one block at a time. First install AI Grader;
+no virtual environment is needed for this, because `install.py` creates it:
 
 ```powershell
+mkdir -Force $HOME\Code\ai_grader
+cd $HOME\Code\ai_grader
 git clone https://github.com/andres-tovar-purdue/ai-grader.git
 cd ai-grader
 python install.py
 ```
+
+Then go back to the workspace (the folder that holds `ai-grader\`), activate the
+virtual environment and check the setup:
+
+```powershell
+cd ..
+.\ai-grader\.venv\Scripts\Activate.ps1
+python -m ai_grader check-setup
+```
+
+The prompt now starts with `(.venv)`. Activate the environment this way, from the
+workspace, in every new terminal; Visual Studio Code does it for you when its Python
+interpreter is set to `ai-grader\.venv`.
+
+If something goes wrong:
+
+- **`git` is not recognized**: install Git for Windows (https://git-scm.com/download/win),
+  then close Visual Studio Code completely and open it again so the terminal finds it.
+- **`install.py` prints nothing for several minutes**: the first `pip install` is
+  downloading packages. Wait; don't press Ctrl+C. If it was interrupted
+  (`KeyboardInterrupt`), run `python install.py` again.
+- **"running scripts is disabled on this system"** when activating: run
+  `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, then activate again.
 
 `install.py` creates `.venv\` and `.env` inside the repository (Git ignores both),
 installs AI Grader with `pip install -e .`, creates `projects\` next to the
@@ -25,13 +51,8 @@ overwrites an existing `.env`; if a check fails, fix it (for example, the key in
 └── projects\         grading projects and student data, outside the repository
 ```
 
-Run AI Grader from the workspace folder, activating the environment at the start of
-each session:
-
-```powershell
-.\ai-grader\.venv\Scripts\Activate.ps1
-python -m ai_grader check-setup
-```
+Run every AI Grader command from the workspace folder with the environment active.
+Only `python install.py` runs from inside `ai-grader\`.
 
 `init-project` refuses to create a project inside a Git repository, so student data
 stays out of Git; `projects/` is also in `.gitignore`.
@@ -39,6 +60,23 @@ stays out of Git; `projects/` is also in `.gitignore`.
 `check-setup` reports the virtual environment, `.env`, API key (never shown), model,
 `projects\` folder and API connection. See [USER_MANUAL.md](USER_MANUAL.md) for the
 full workflow.
+
+## The 5 stages: `continue` and `status`
+
+Grading runs in 5 stages: **Set up → Rubric → Grade → Review grades → Finalize**. Drop
+the Brightspace ZIP, the assignment PDF, datasets and your solution in
+`projects\PROJECT_ID\`, then:
+
+```powershell
+python -m ai_grader continue PROJECT_ID             # every automatic step, until you are needed
+python -m ai_grader continue PROJECT_ID --approve   # after checking the rubric package with Claude
+python -m ai_grader status PROJECT_ID               # where things stand (counts only)
+```
+
+`continue` stops at your three checkpoints (approve the rubric, enter grades, enter them
+in Brightspace) and says exactly what is needed. A course's standing grading policy
+(`projects\_policies\COURSE.md`) is applied to every project of that course. See
+Section 9a of [USER_MANUAL.md](USER_MANUAL.md).
 
 ## Human-Supervised Grading Workflow
 
