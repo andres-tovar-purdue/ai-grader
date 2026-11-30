@@ -20,7 +20,6 @@ import csv
 import io
 import json
 import math
-import re
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -29,10 +28,12 @@ from ai_grader.workflow_records import file_sha256, read_record, update_record
 
 
 RESULTS_FOLDER = "results"
+# Raised when the layout of the files or comments changes, so the next
+# continue rewrites them (no AI request). 2: opener, comment, points lost.
+RESULTS_FORMAT = 2
 NAME, USERNAME, AI_GRADE, YOUR_GRADE, REASON, CHECK, COMMENT = (
     "Student Name", "Username", "AI Grade", "Your Grade", "Reason", "Check", "Comment")
 SUMMARY_COLUMNS = [NAME, USERNAME, "Grade", COMMENT]
-GRADE_LINE = re.compile(r"Grade: (?P<grade>\d+(?:\.\d+)?)/(?P<maximum>\d+(?:\.\d+)?)\.")
 
 
 class ResultsError(Exception):
@@ -65,15 +66,10 @@ def _grade_header(maximum):
     return f"Grade (out of {number(maximum)})"
 
 
-def _scaled_comment(comment, maximum, out_of):
-    """'Grade: 82/85.' becomes 'Grade: 82/85 (96.5/100).'"""
-    def replace(match):
-        grade, total = float(match.group("grade")), float(match.group("maximum"))
-        if abs(total - maximum) > 1e-9:
-            return match.group(0)
-        return (f"Grade: {number(grade)}/{number(total)} "
-                f"({number(scaled(grade, maximum, out_of))}/{number(out_of)}).")
-    return GRADE_LINE.sub(replace, comment, count=1)
+def _scaled_comment(comment, maximum):
+    """When grades are reported out of another total, say which scale the points use."""
+    from ai_grader.itemized_feedback import POINTS_LOST
+    return comment.replace(POINTS_LOST, f"Points lost (out of {number(maximum)}): ", 1)
 
 
 def detailed_columns(spec, out_of=None):
@@ -156,7 +152,7 @@ def write_results(project_path, finalization_path, spec, decisions, out_of=None)
         grade = float(record["final_grade"])
         comment = record.get("comment", "").strip()
         if out_of and not decision.get("comment_by_hand"):
-            comment = _scaled_comment(comment, maximum, out_of)
+            comment = _scaled_comment(comment, maximum)
         summary_grade = scaled(grade, maximum, out_of) if out_of else grade
         your = decision.get("your_grade")
         check = " | ".join(part for part in (decision.get("check", ""), detail.get("flag", ""))
@@ -189,6 +185,7 @@ def write_results(project_path, finalization_path, spec, decisions, out_of=None)
     _write_csv(summary_path, SUMMARY_COLUMNS, summary_rows)
     update_record(project_path, results={
         "finalization": finalization_path.relative_to(project_path / "grader").as_posix(),
+        "format": RESULTS_FORMAT,
         "out_of": out_of,
         "maximum": maximum,
         "written": written,
@@ -221,7 +218,8 @@ def results_state(project_path):
     record = read_record(project_path).get("results") or {}
     summary_path, detailed_path = results_paths(project_path)
     state = {"written": False, "finalization": record.get("finalization"), "edits": {},
-             "summary_edited": False, "problems": [], "flagged": 0, "out_of": record.get("out_of")}
+             "summary_edited": False, "problems": [], "flagged": 0, "out_of": record.get("out_of"),
+             "format_current": record.get("format") == RESULTS_FORMAT}
     written = record.get("written") or {}
     if not record or not summary_path.is_file() or not detailed_path.is_file():
         return state

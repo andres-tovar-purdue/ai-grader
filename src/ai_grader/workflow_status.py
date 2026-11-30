@@ -385,7 +385,7 @@ def project_state(project_path, cwd=None):
     results_current = (outcome["written"] and final_path is not None
                        and outcome["finalization"]
                        == f"finalizations/{run_path.name}/{final_path.name}"
-                       and outcome["out_of"] == out_of)
+                       and outcome["out_of"] == out_of and outcome["format_current"])
     edits = len(outcome["edits"])
     facts.update(checks_current=checks_current,
                  run=run_path.name if run_path else None, model=(run or {}).get("model"),

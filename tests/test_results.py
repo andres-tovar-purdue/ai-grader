@@ -87,8 +87,8 @@ class ResultsTests(unittest.TestCase):
         by_user = {row[1]: row for row in summary[1:]}
         self.assertEqual(by_user["astudent"][2], "82")
         self.assertEqual(by_user["astudent"][3],
-                         "Points lost: RMSE not reported (-1); Plot axes swapped (-2). "
-                         "Grade: 82/85. Solid modeling.")
+                         "Very good work!\n\nSolid modeling.\n\n"
+                         "Points lost: RMSE not reported (-1); Plot axes swapped (-2).")
         self.assertEqual(by_user["jexample"][2], "85")
         detailed = self.rows("detailed")
         header = detailed[0]
@@ -126,8 +126,9 @@ class ResultsTests(unittest.TestCase):
         by_user = {row[1]: row for row in self.rows("summary")[1:]}
         self.assertEqual(by_user["astudent"][2], "66")
         self.assertEqual(by_user["astudent"][3],
-                         "Points lost: RMSE not reported (-1); Plot axes swapped (-2). "
-                         "Late submission (-16). Grade: 66/85. Solid modeling.")
+                         "Thank you for your work on this project.\n\nSolid modeling.\n\n"
+                         "Points lost: RMSE not reported (-1); Plot axes swapped (-2); "
+                         "Late submission (-16).")
         self.assertEqual(by_user["jexample"][3], "Outstanding report.")
         self.assertEqual(results_state(self.project)["edits"], {})
 
@@ -144,7 +145,7 @@ class ResultsTests(unittest.TestCase):
         self.write()
         by_user = {row[1]: row for row in self.rows("summary")[1:]}
         self.assertEqual(by_user["astudent"][2], "82")
-        self.assertEqual(by_user["jexample"][3], "Excellent work.")
+        self.assertEqual(by_user["jexample"][3], "Excellent work!\n\nExcellent work.")
 
     def test_grades_typed_in_the_earlier_review_sheet_become_your_grades(self):
         review = self.run_path / "instructor_review_v001.csv"
@@ -157,15 +158,17 @@ class ResultsTests(unittest.TestCase):
         by_user = {row[1]: row for row in rows}
         self.assertEqual(by_user["astudent"][header.index("Your Grade (out of 85)")], "80")
         self.assertEqual(by_user["jexample"][header.index("Your Grade (out of 85)")], "")
-        self.assertIn("Instructor adjustment (-2). Grade: 80/85.",
-                      by_user["astudent"][header.index("Comment")])
+        self.assertTrue(by_user["astudent"][header.index("Comment")].endswith(
+            "Plot axes swapped (-2); Instructor adjustment (-2)."))
 
     def test_grades_out_of_100(self):
         save_setting(self.project, "out_of", 100.0)
         self.write()
         by_user = {row[1]: row for row in self.rows("summary")[1:]}
         self.assertEqual(by_user["astudent"][2], "96.5")          # 82/85 = 96.47
-        self.assertIn("Grade: 82/85 (96.5/100).", by_user["astudent"][3])
+        self.assertIn("\n\nPoints lost (out of 85): RMSE not reported (-1); Plot axes "
+                      "swapped (-2).", by_user["astudent"][3])
+        self.assertEqual(by_user["jexample"][3], "Excellent work!\n\nExcellent work.")
         self.assertEqual(by_user["jexample"][2], "100")
         header = self.rows("detailed")[0]
         self.assertEqual(header[2:4], ["Grade (out of 85)", "Grade (out of 100)"])

@@ -169,7 +169,7 @@ class Fakes:
             grade = approved[sid]
             decision = decisions[sid]
             comment = (decision["comment"] if decision["comment_edited_by_hand"] else
-                       f"Points lost: Plot has no legend (-0.5). Grade: {grade:g}/100. Good.")
+                       "Good work!\n\nGood.\n\nPoints lost: Plot has no legend (-0.5).")
             records.append({"student_id": sid, "username": username, "name": name,
                             "final_grade": grade, "max_points": 100, "feedback": "",
                             "comment": comment})
@@ -346,7 +346,8 @@ class ContinueTests(unittest.TestCase):
         self.assertTrue(decisions["Student_002"]["comment_edited_by_hand"])
         summary = {row["Username"]: row for row in self.summary_rows()}
         self.assertEqual(summary["astudent"]["Grade"], "68")
-        self.assertIn("Grade: 80/100 (68/85).", summary["astudent"]["Comment"])
+        self.assertIn("Points lost (out of 100): Plot has no legend (-0.5).",
+                      summary["astudent"]["Comment"])
         self.assertEqual(summary["jexample"]["Comment"], "Excellent work, nothing to add.")
 
     def test_failed_students_are_asked_again_once(self):

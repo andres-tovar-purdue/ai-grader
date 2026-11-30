@@ -438,7 +438,8 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(final["user01"]["Student Name"], "Avery SampleA")
         self.assertEqual((final["user01"]["Grade"], final["user03"]["Grade"],
                           final["user10"]["Grade"]), ("76", "85", "100"))
-        self.assertEqual(final["user04"]["Comment"], "Solid model; tighten the report.")
+        self.assertEqual(final["user04"]["Comment"],
+                         "Good work!\n\nSolid model; tighten the report.")
         self.assertTrue(final["user11"]["Comment"].startswith("Excellent!"))
         summary_rows = {r["anonymous_student_id"]: r for r in read_rows(csv_path)}
         self.assertEqual((summary_rows["Student_001"]["final_instructor_score"],
@@ -612,8 +613,9 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(list(next(iter(final.values()))),
                          ["Student Name", "Username", "Grade", "Comment"])
         self.assertEqual((final["user02"]["Grade"], final["user01"]["Grade"]), ("79", "68"))
-        self.assertEqual(final["user04"]["Comment"], "Clear model; cite your sources.")
-        self.assertTrue(final["user01"]["Comment"].startswith("Your strongest work was in"))
+        self.assertEqual(final["user04"]["Comment"],
+                         "Solid work!\n\nClear model; cite your sources.")
+        self.assertIn("\n\nYour strongest work was in", final["user01"]["Comment"])
 
 
     def test_cli_explains_api_refusals(self):

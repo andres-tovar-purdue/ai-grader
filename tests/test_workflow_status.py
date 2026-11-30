@@ -122,7 +122,7 @@ class ProjectBuilder:
         final.mkdir(parents=True)
         records = [{"student_id": f"Student_{i + 1:03d}", "username": USERNAMES[i],
                     "name": NAMES[i], "final_grade": 90, "max_points": 100,
-                    "feedback": "", "comment": "Points lost: Plot (-10). Grade: 90/100. Good."}
+                    "feedback": "", "comment": "Very good work!\n\nGood.\n\nPoints lost: Plot (-10)."}
                    for i in range(students)]
         (final / "final_grades.json").write_text(json.dumps({"students": records}),
                                                  encoding="utf-8")
