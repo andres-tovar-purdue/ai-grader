@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 from ai_grader.ai_client import get_client, resolve_model
@@ -30,12 +31,34 @@ REQUIRED_HEADINGS = {
 }
 
 
+class PreparationResponseError(ValueError):
+    """The model's drafts could not be read or failed the checks; nothing was
+    written except the raw response, saved in grader\\ so it is not lost."""
+
+    def __init__(self, problem, response_path):
+        self.problem = problem
+        self.response_path = response_path
+        super().__init__(f"{problem}. Raw response saved to {response_path}")
+
+
+def save_preparation_response(project_path, text):
+    """Keep a paid response that could not be used (it holds no student data)."""
+    grader = Path(project_path) / "grader"
+    grader.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    path = grader / f"invalid_preparation_response_{timestamp}.txt"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
 def parse_json_response(text):
     text = text.strip()
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
         text = re.sub(r"\s*```$", "", text)
-    return json.loads(text)
+    # strict=False: accept raw tabs and line breaks inside strings, which
+    # models sometimes write in long Markdown fields.
+    return json.loads(text, strict=False)
 
 
 def _format_sources(sources):
@@ -175,8 +198,12 @@ def prepare_project(project_path, client=None, full_csv_max_bytes=200_000):
             "The model returned no project preparation artifacts."
         )
 
-    artifacts = parse_json_response(response.output_text)
-    validate_artifacts(artifacts)
+    try:
+        artifacts = parse_json_response(response.output_text)
+        validate_artifacts(artifacts)
+    except ValueError as error:  # json.JSONDecodeError is a ValueError
+        saved = save_preparation_response(project_path, response.output_text)
+        raise PreparationResponseError(str(error), saved) from None
 
     for name, path in output_paths.items():
         path.parent.mkdir(parents=True, exist_ok=True)

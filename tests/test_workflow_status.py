@@ -155,6 +155,20 @@ class StatusTests(ProjectBuilder, unittest.TestCase):
         state = self.state()
         self.assertIn("assignment PDF", state["next"]["text"])
 
+    def test_loose_solution_scripts_are_sorted_and_read(self):
+        self.set_up_folders()
+        (self.project / "solve_project.py").write_text("print(1)", encoding="utf-8")
+        state = self.state()
+        self.assertEqual(state["next"].get("key"), "setup")
+        (self.project / "project" / "solve_project.py").write_text("print(1)", encoding="utf-8")
+        (self.project / "solve_project.py").unlink()
+        state = self.state()
+        # A script alone is not the assignment, and it is not reported as unread.
+        self.assertIn("assignment PDF", state["next"]["text"])
+        self.assertFalse(any("not read" in warning for warning in state["warnings"]))
+        self.add_files()
+        self.assertEqual(self.state()["next"].get("key"), "draft")
+
     def test_rubric_is_drafted_then_waits_for_approval(self):
         self.set_up_folders(unrecognized=1)
         self.add_files(docx=True)

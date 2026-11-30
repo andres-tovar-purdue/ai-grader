@@ -309,7 +309,9 @@ def parse_json_response(text):
             text,
         )
 
-    return json.loads(text)
+    # strict=False: accept raw tabs and line breaks inside strings, which
+    # models sometimes write in long Markdown fields.
+    return json.loads(text, strict=False)
 
 
 PRESENCE_NOTE = ("presence_patterns derived by AI Grader from file_patterns "

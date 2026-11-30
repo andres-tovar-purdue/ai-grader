@@ -17,7 +17,7 @@ from ai_grader.brightspace import (
     FEEDBACK_TEXT_FILENAME, FINAL_CSV_FILENAME, GRADES_IMPORT_FILENAME,
 )
 from ai_grader.project_initialization import PROJECT_SUBFOLDERS
-from ai_grader.source_extraction import SUPPORTED_PROJECT_EXTENSIONS
+from ai_grader.source_extraction import DOCUMENT_EXTENSIONS, SUPPORTED_PROJECT_EXTENSIONS
 from ai_grader.submission_processing import parse_brightspace_folder_name
 
 
@@ -264,15 +264,17 @@ def project_state(project_path, cwd=None):
     top_zips = [path.name for path in project_path.glob("*.zip") if path.is_file()]
     loose = loose_instructor_files(project_path)
     drafts = {label: project_path / relative for label, relative in DRAFTS.items()}
-    readable = count_files(project_path / "project", SUPPORTED_PROJECT_EXTENSIONS,
+    readable = count_files(project_path / "project", DOCUMENT_EXTENSIONS,
                            exclude={drafts["project instructions"]})
     ignored = count_files(project_path / "project",
-                          exclude={drafts["project instructions"]}) - readable
+                          exclude={drafts["project instructions"]}) - count_files(
+        project_path / "project", SUPPORTED_PROJECT_EXTENSIONS,
+        exclude={drafts["project instructions"]})
     datasets = count_files(project_path / "datasets")
     warnings += _warnings_for_submissions(subs)
     if ignored:
         warnings.append(f"{counted(ignored, 'file')} in project\\ {verb(ignored, 'is', 'are')} "
-                        "not read (only PDF, .md and .txt are): save Word documents and "
+                        "not read (only PDF, .md, .txt, .py and .m are): save Word documents and "
                         "notebooks as PDF if the rubric needs them.")
     policy_installed = project_policy_path(project_path).is_file()
     facts.update(submissions=subs, assignment_files=readable, datasets=datasets,

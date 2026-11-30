@@ -43,7 +43,9 @@ def parse_json_response(text):
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
         text = re.sub(r"\s*```$", "", text)
-    return json.loads(text)
+    # strict=False: accept raw tabs and line breaks inside strings, which
+    # models sometimes write in long Markdown fields.
+    return json.loads(text, strict=False)
 
 
 def _usage_value(value, key, default=None):

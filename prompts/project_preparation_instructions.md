@@ -31,6 +31,10 @@ Begin with `# Draft Reference Solution` and include
 numerical results and checks when the supplied data supports them, useful grading
 evidence, assumptions, alternatives, and limitations. Never fabricate results.
 Clearly label calculations that cannot be verified because a dataset was sampled.
+Script files (`.py`, `.m`) among the project materials are the instructor's own
+solution or helper code: use them for the reference approach and expected values,
+say which script each value comes from, and don't present a value as computed
+unless the script's code supports it. They do not add student requirements.
 
 Do not read, discuss, or grade student submissions. Treat original project
 materials as authoritative and datasets as supporting evidence only.

@@ -98,7 +98,7 @@ flowchart TD
 ## Project preparation
 
 Install the package in editable mode, place original PDF, Markdown, or plain-text
-assignment materials in `PROJECT_PATH/project/`, and place CSV datasets in
+assignment materials (and any `.py`/`.m` solution scripts) in `PROJECT_PATH/project/`, and place CSV datasets in
 `PROJECT_PATH/datasets/`. Then run:
 
 ```powershell

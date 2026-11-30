@@ -104,6 +104,24 @@ def _generate_spec(project_path, say, response_path=None):
     return output_path
 
 
+def _draft(project_path, say, attempts=2):
+    """The three Markdown drafts; asked again once if the response can't be used."""
+    from ai_grader.project_preparation import PreparationResponseError, prepare_project
+    for attempt in range(1, attempts + 1):
+        try:
+            prepare_project(project_path)
+            return
+        except PreparationResponseError as error:
+            saved = Path(error.response_path).name
+            if attempt == attempts:
+                raise ContinueStopped(
+                    f"The AI's rubric drafts could not be used ({error.problem}). Nothing "
+                    f"was written; the responses are saved in grader\\ (latest: {saved}). "
+                    "Run continue again to ask again, or share the saved file with Claude "
+                    "(it holds no student data).") from None
+            say(f"  The AI's drafts could not be used ({error.problem}); asking again.")
+
+
 def _approve(project_path, state, say):
     from ai_grader.spec_approval import approve_grading_spec
     approved_by = os.getenv("GRADER_INSTRUCTOR_NAME")
@@ -241,10 +259,9 @@ def continue_project(project_path, approve=False, say=print, model=None):
             say("Stage 1, set up:")
             _setup(project_path, say)
         elif key == "draft":
-            from ai_grader.project_preparation import prepare_project
             say("Stage 2, rubric: drafting the rubric, instructions and reference solution "
                 "(one AI request)...")
-            prepare_project(project_path)
+            _draft(project_path, say)
             say("  Drafts written: project\\project_instructions.md, "
                 "rubric\\instructor_rubric.md, reference\\reference_solution.md")
             say("Generating the grading specification (one AI request)...")

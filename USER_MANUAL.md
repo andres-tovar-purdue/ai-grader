@@ -257,7 +257,7 @@ Do **not** commit `.env` to Git or share the API key.
 
 ## 9a. The Short Way: continue
 
-1. Create `projects\PROJECT_ID\` (for example `mspe_49600_fa26_prj3`) and put in it, at the top level: the Brightspace download ZIP, the assignment PDF, any datasets, and your own solution if you have one (PDF; Word files and notebooks are moved to `project\` but not read).
+1. Create `projects\PROJECT_ID\` (for example `mspe_49600_fa26_prj3`) and put in it, at the top level: the Brightspace download ZIP, the assignment PDF, any datasets, and your own solution if you have one (PDF, or `.py`/`.m` scripts, which are read as text; Word files and notebooks are moved to `project\` but not read).
 2. Run `python -m ai_grader continue PROJECT_ID`. AI Grader sorts the files, drafts the rubric and the grading specification (two AI requests) and writes `grader\review_package_v001.zip`, which holds no student data.
 3. Upload the package to Claude. Save any corrected files it returns where it says: Markdown drafts over the ones in `project\`, `rubric\` or `reference\`; a corrected specification as `grader\grading_spec_reviewed.json`. If you changed a Markdown draft yourself, run `continue` once more to regenerate the specification.
 4. Run `python -m ai_grader continue PROJECT_ID --approve`. AI Grader records your approval, then anonymizes, grades and writes your review sheet.
@@ -376,7 +376,7 @@ Before grading begins, the user supplies files to three folders.
 
 Place the **official assignment instructions** here.
 
-Supported project-preparation sources include PDF, Markdown, and plain-text assignment files.
+Supported project-preparation sources include PDF, Markdown, and plain-text assignment files, and your solution or helper scripts (`.py`, `.m`), which are read as text.
 
 Example:
 

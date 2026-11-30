@@ -46,14 +46,22 @@ def brightspace_zip(path):
 class Fakes:
     """Mocked AI steps that write what the real ones would."""
 
-    def __init__(self, project, invalid_first=0, spec_failures=0):
+    def __init__(self, project, invalid_first=0, spec_failures=0, draft_failures=0):
         self.project = project
         self.invalid_first = invalid_first
         self.spec_failures = spec_failures
+        self.draft_failures = draft_failures
         self.calls = []
 
     def prepare_project(self, project_path):
+        from ai_grader.project_preparation import (
+            PreparationResponseError, save_preparation_response,
+        )
         self.calls.append("prepare_project")
+        if self.draft_failures:
+            self.draft_failures -= 1
+            saved = save_preparation_response(project_path, '{"project_instructions": "')
+            raise PreparationResponseError("Invalid control character at: line 4", saved)
         for relative in ("project/project_instructions.md", "rubric/instructor_rubric.md",
                          "reference/reference_solution.md"):
             path = Path(project_path) / relative
@@ -255,6 +263,29 @@ class ContinueTests(unittest.TestCase):
         self.assertEqual(fakes.calls.count("prepare_project"), 1)
         self.assertEqual(state["next"]["who"], "you")
 
+    def test_unusable_drafts_are_asked_for_again_once(self):
+        fakes = Fakes(self.project, draft_failures=1)
+        state = self.run_continue(fakes)
+        self.assertEqual(fakes.calls[:3],
+                         ["prepare_project", "prepare_project", "generate_grading_spec"])
+        self.assertIn("asking again", self.text())
+        self.assertEqual((state["current_stage"], state["next"]["who"]), ("rubric", "you"))
+
+    def test_unusable_drafts_twice_stop_with_the_responses_kept(self):
+        fakes = Fakes(self.project, draft_failures=2)
+        with self.assertRaises(ContinueStopped) as caught:
+            self.run_continue(fakes)
+        message = str(caught.exception)
+        self.assertIn("could not be used", message)
+        self.assertIn("invalid_preparation_response_", message)
+        self.assertEqual(fakes.calls, ["prepare_project", "prepare_project"])
+        saved = list((self.project / "grader").glob("invalid_preparation_response_*.txt"))
+        self.assertEqual(len(saved), 2)
+        self.assertFalse((self.project / "rubric" / "instructor_rubric.md").exists())
+        state = self.run_continue(fakes)       # The next continue drafts again.
+        self.assertEqual(fakes.calls.count("prepare_project"), 3)
+        self.assertEqual(state["next"]["who"], "you")
+
     def test_a_reviewed_specification_is_installed_then_approved(self):
         fakes = Fakes(self.project)
         self.run_continue(fakes)
@@ -341,11 +372,12 @@ class SetupAndPackageTests(unittest.TestCase):
             project = Path(directory)
             (project / "project").mkdir()
             (project / "project" / "a.pdf").write_bytes(b"old")
-            for name in ("a.pdf", "b.md", "c.CSV", "d.ipynb", "e.png", "f.zip"):
+            for name in ("a.pdf", "b.md", "c.CSV", "d.ipynb", "e.png", "f.zip",
+                         "solve.py", "model.m"):
                 (project / name).write_bytes(b"new")
             summary = sort_loose_files(project)
             self.assertEqual(summary["already_there"], ["a.pdf"])
-            self.assertEqual(summary["project"], ["b.md"])
+            self.assertEqual(summary["project"], ["b.md", "model.m", "solve.py"])
             self.assertEqual(summary["datasets"], ["c.CSV"])
             self.assertEqual(summary["unread"], ["d.ipynb"])
             self.assertEqual(summary["left"], ["e.png"])
