@@ -132,8 +132,10 @@ def write_results(project_path, finalization_path, spec, decisions, out_of=None)
     (what the grader flagged in the review sheet).
     Returns (summary path, detailed path).
     """
-    project_path = Path(project_path)
-    finalization_path = Path(finalization_path)
+    # Resolved, so a short and a long form of the same folder (Windows 8.3
+    # names such as RUNNER~1, or a symbolic link) still compare as one.
+    project_path = Path(project_path).resolve()
+    finalization_path = Path(finalization_path).resolve()
     records = json.loads((finalization_path / "final_grades.json")
                          .read_text(encoding="utf-8"))["students"]
     summaries = list(finalization_path.glob("*_instructor_summary.csv"))

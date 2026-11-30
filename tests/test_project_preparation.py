@@ -141,7 +141,7 @@ class ProjectPreparationTests(unittest.TestCase):
                 prepare_project(root, client=client)
 
             saved = Path(caught.exception.response_path)
-            self.assertEqual(saved.parent, root / "grader")
+            self.assertEqual(saved.parent.resolve(), (root / "grader").resolve())
             self.assertTrue(saved.name.startswith("invalid_preparation_response_"))
             self.assertEqual(saved.read_text(encoding="utf-8"), '{"project_instructions": ')
             self.assertIsInstance(caught.exception, ValueError)
