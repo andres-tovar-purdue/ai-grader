@@ -62,15 +62,13 @@ A useful rule is:
 
 > **Two commands do almost everything: `status` and `continue`.**
 
-Grading runs in 5 stages. You act at three points; AI Grader does the rest.
+Grading runs in three steps. You act at two points; AI Grader does the rest.
 
-| # | Stage | What AI Grader does | Your part |
+| # | Step | What AI Grader does | Your part |
 |---|---|---|---|
-| 1 | Set up | Sorts the files you drop in the project folder; unpacks the Brightspace ZIP; copies in the course grading policy | Drop the ZIP, assignment PDF, datasets and your solution in `projects\PROJECT_ID\` |
-| 2 | Rubric | Drafts the rubric, instructions and reference solution, generates the grading specification (course policy enforced) and writes a review package without student data | Check the package with Claude, then approve once |
-| 3 | Grade | Anonymizes, downloads repositories, grades (failed students asked again once), writes your review sheet | None |
-| 4 | Review grades | — | Enter or confirm each grade in the review sheet |
-| 5 | Finalize | Writes the final grades, itemized comments and Brightspace files | Enter the grades in Brightspace |
+| 1 | Set up | Sorts the files you drop in the project folder; unpacks the Brightspace ZIP; copies in the course grading policy; anonymizes the submissions and downloads the GitHub repositories; prints a checklist | Drop the ZIP, assignment PDF, datasets and your solution in `projects\PROJECT_ID\` |
+| 2 | Rubric | Drafts the rubric, instructions and reference solution, generates the grading specification (course policy enforced) and writes a review package without student data; installs the reviewer's corrections | Have the package checked (for example by Claude), drop the returned ZIP in the project folder, approve once |
+| 3 | Grade | Grades (failed students asked again once) and writes `results\PROJECT_ID_grades_summary.csv` and `results\PROJECT_ID_grades_detailed.csv`; applies your changes from the detailed file | Check the summary, change any grade in the detailed file, enter the grades in Brightspace |
 
 ```powershell
 python -m ai_grader continue PROJECT_ID             # runs every automatic step, stops when you are needed
@@ -257,12 +255,28 @@ Do **not** commit `.env` to Git or share the API key.
 
 ## 9a. The Short Way: continue
 
-1. Create `projects\PROJECT_ID\` (for example `mspe_49600_fa26_prj3`) and put in it, at the top level: the Brightspace download ZIP, the assignment PDF, any datasets, and your own solution if you have one (PDF; Word files and notebooks are moved to `project\` but not read).
-2. Run `python -m ai_grader continue PROJECT_ID`. AI Grader sorts the files, drafts the rubric and the grading specification (two AI requests) and writes `grader\review_package_v001.zip`, which holds no student data.
-3. Upload the package to Claude. Save any corrected files it returns where it says: Markdown drafts over the ones in `project\`, `rubric\` or `reference\`; a corrected specification as `grader\grading_spec_reviewed.json`. If you changed a Markdown draft yourself, run `continue` once more to regenerate the specification.
-4. Run `python -m ai_grader continue PROJECT_ID --approve`. AI Grader records your approval, then anonymizes, grades and writes your review sheet.
-5. Fill in the review sheet (Section 22), save it as CSV UTF-8, and run `continue` again. It writes the final grades and comments.
-6. Enter the grades in Brightspace (Section 24).
+1. Create `projects\PROJECT_ID\` (for example `mspe_49600_fa26_prj4`) and put in it, at the top level: the Brightspace download ZIP, the assignment PDF, any datasets, and your own solution if you have one (PDF, or `.py`/`.m` scripts, which are read as text; Word files and notebooks are moved to `project\` but not read).
+2. Run `python -m ai_grader continue PROJECT_ID`. **Set up:** AI Grader sorts the files, anonymizes the submissions, downloads the GitHub repositories and prints a checklist (counts only). **Rubric:** it drafts the rubric and the grading specification (two AI requests) and writes `grader\review_package_v001.zip`, which holds no student data.
+3. Have the package checked, for example by uploading it to Claude. Put the ZIP the reviewer returns (it holds `grader\grading_spec_reviewed.json` and any corrected Markdown files) at the top of `projects\PROJECT_ID\`, as it is. AI Grader unpacks it itself, keeps a copy of every file it replaces in `grader\history\`, and moves the ZIP to `grader\reviewed_packages\`. If you change a Markdown draft yourself instead, run `continue` once more to regenerate the specification.
+4. Run `python -m ai_grader continue PROJECT_ID --approve`. AI Grader installs the reviewed specification, records your approval and grades. **Grade:** it writes two files in `projects\PROJECT_ID\results\`:
+   - `PROJECT_ID_grades_summary.csv`: Student Name, Username, Grade, Comment. This is what goes into Brightspace.
+   - `PROJECT_ID_grades_detailed.csv`: the grade, the AI grade, **Your Grade**, **Reason**, **Check** (anything the grader flagged for you), the **Comment**, and the score and comment for every task.
+5. Read the summary, and the Check column of the detailed file. The AI grade stands unless you change it. To change a grade, type it in **Your Grade** (out of the rubric total) and a **Reason** (for example "Late submission"); to change what a student reads, rewrite the **Comment**. Save the file (in Excel: CSV UTF-8) and run `continue` again: both files are rewritten (no AI request), the comment's point list still adds up to the grade, and the earlier files are kept in `grader\history\`. Clearing Your Grade or the Comment goes back to the AI's. Don't edit the summary: AI Grader writes it from the detailed file and refuses to overwrite a summary you changed by hand.
+6. Enter the grades and comments in Brightspace from the summary. AI Grader never uploads or releases grades.
+
+**Grades out of another total.** For a rubric worth 85 points that Brightspace grades out of 100, run `python -m ai_grader continue PROJECT_ID --out-of 100` once. The summary then reports each grade out of 100 (rounded to one decimal), the detailed file shows both, and comments say which scale the points use, for example "Points lost (out of 85): ...". `--out-of 0` goes back to the rubric total.
+
+**Student comments.** Each comment has three parts separated by a blank line: an opener chosen by the grade (100%: "Excellent work!"; 90% to under 100%: "Very good work!"; 85% to under 90%: "Good work!"; 80% to under 85%: "Solid work!"; below 80%: "Thank you for your work on this project."), the short comment on the work, and the points lost, which add up to the grade:
+
+```text
+Very good work!
+
+Your modeling, GP validation, and recommendation work were complete and well supported. Most lost credit was in Task IV because no repository link was submitted; include the repo link with README and commit history next time.
+
+Points lost: No repository link submitted (-2); No README verifiable (-1); No verifiable commits (-1).
+```
+
+A late penalty or another change you make appears in the points lost with your Reason ("Late submission (-16)"); points added (rounding in the student's favor) follow the list ("Rounded up (+0.5)."). A comment you rewrite in the detailed file is used exactly as you wrote it. To paste a comment with its blank lines from Excel into Brightspace, copy it from the formula bar (or double-click the cell and select all): copying the cell itself adds quotation marks.
 
 **Course grading policy.** A course's standing decisions (for example, "every attempted item keeps at least half its points") live in `projects\_policies\COURSE.md`, where COURSE is the start of the project name (`mspe_49600`). Set-up copies it to the project's `rubric\grading_policy.md`; the rubric drafting and the specification read it, and two settings are enforced in code:
 
@@ -376,7 +390,7 @@ Before grading begins, the user supplies files to three folders.
 
 Place the **official assignment instructions** here.
 
-Supported project-preparation sources include PDF, Markdown, and plain-text assignment files.
+Supported project-preparation sources include PDF, Markdown, and plain-text assignment files, and your solution or helper scripts (`.py`, `.m`), which are read as text.
 
 Example:
 
@@ -427,18 +441,16 @@ Example output:
 ```text
 Project: mspe_49600_fa26_prj3
 
-  [done] 1. Set up: 5 students, 1 assignment file, 1 dataset, course policy
+  [done] 1. Set up: 5 students, 1 assignment file, 1 dataset, course policy, anonymized (GitHub: 4 cloned, 1 no repository link)
   [next] 2. Rubric: grading_spec_v001.json: draft
   [    ] 3. Grade
-  [    ] 4. Review grades
-  [    ] 5. Finalize
 
-Your turn: Check the rubric: upload grader\review_package_v001.zip (no student data) to Claude and save any corrected files it returns as it says. When you are satisfied, approve it:
+Your turn: Check the rubric: upload grader\review_package_v001.zip (no student data) to Claude, put the ZIP it returns in .\projects\mspe_49600_fa26_prj3 and approve it (this also grades):
 
   python -m ai_grader continue mspe_49600_fa26_prj3 --approve
 ```
 
-When the next step is automatic, `status` says what AI Grader will do and shows the `continue` command. Under **Needs attention** it reports problems before they cost a step: a submission folder not named like Brightspace's (it would be skipped; see "Late or emailed submissions" in Section 18), a submission date it can't read, files in `project\` that are not read, a student added after anonymizing, a review sheet that can't be read.
+When the next step is automatic, `status` says what AI Grader will do and shows the `continue` command. Under **Needs attention** it reports problems before they cost a step: a submission folder not named like Brightspace's (it would be skipped; see "Late or emailed submissions" in Section 18), a submission date it can't read, files in `project\` that are not read, submissions changed after anonymizing, a results file saved in another encoding, a summary changed by hand.
 
 `status` changes nothing, makes no AI request, and prints counts, versions and AI Grader's own file names, never student names, usernames or submission folder names. `--json` prints the same information for scripts and assistants.
 
@@ -835,13 +847,17 @@ python -m ai_grader finalize-grading ".\projects\PROJECT_ID" --run run_v001 `
     --scores-file ".\projects\PROJECT_ID\grader\grading_runs\run_v001\instructor_review_v001.csv"
 ```
 
-Your `total_instructor_score` is each student's grade. The comment in the final CSV lists every lost point and adds up to the grade, followed by `final_comment`:
+Your `total_instructor_score` is each student's grade. The comment in the final CSV starts with an opener chosen by the grade, then `final_comment`, then every lost point, adding up to the grade (Section 9a, "Student comments"):
 
 ```text
-Points lost: Validation plot has no 45-degree line (-0.5); validation discussion is brief (-1). Rounded up (+0.5). Late submission (-20). Grade: 79/100. Solid work; state your recommendation in the README.
+Thank you for your work on this project.
+
+Solid work; state your recommendation in the README.
+
+Points lost: Validation plot has no 45-degree line (-0.5); validation discussion is brief (-1); Late submission (-20). Rounded up (+0.5).
 ```
 
-The items come from `deductions`. "Rounded up" is the difference between the listed points and the grade AI Grader calculated, which rounds in the student's favor (generous-v1 rounding, and the half-point steps of the listed points). A difference between your grade and the AI grade appears with your `adjustment_reason` (or "Instructor adjustment"), and an adjustment round (curve) as "Final adjustment". A student with full marks and no changes gets `final_comment` alone. An item AI Grader cannot read as `label (-points)` is kept as written, without the rounding line, and finalization names the student. Review files from earlier versions without a `deductions` column keep `final_comment` as written.
+The items come from `deductions`. "Rounded up" is the difference between the listed points and the grade AI Grader calculated, which rounds in the student's favor (generous-v1 rounding, and the half-point steps of the listed points). A difference between your grade and the AI grade appears with your `adjustment_reason` (or "Instructor adjustment"), and an adjustment round (curve) as "Final adjustment". A student with full marks and no changes gets the opener and `final_comment`; a `final_comment` that already opens with a short exclamation ("Great job!") gets no second opener. An item AI Grader cannot read as `label (-points)` is kept as written, without the rounding line, and finalization names the student. Review files from earlier versions without a `deductions` column keep `final_comment` as written.
 
 Running `generate-report` again for the same run writes the next review file and keeps what you entered in the previous one: your grades, adjustment reasons and comments you edited by hand. AI Grader writes `final_grades_for_brightspace.csv` with **Student Name, Username, Grade, Comment**, and lists (by anonymous ID) every student whose grade differs from the AI grade, for a last check. If your total differs from the sum of the AI's task scores, the difference is recorded in the instructor summary and shown in the student's detailed feedback as "Instructor adjustment to the task total". A blank `total_instructor_score` stops finalization and lists the students.
 
@@ -1068,16 +1084,16 @@ python -m ai_grader init-project PROJECT_ID
 Create a new local grading project, or complete an existing project folder that holds a Brightspace ZIP or its extracted folders. Add `--dry-run` to preview the changes without making them.
 
 ```text
-python -m ai_grader continue PROJECT_ID [--approve]
+python -m ai_grader continue PROJECT_ID [--approve] [--out-of POINTS]
 ```
 
-Run every automatic step of the 5-stage workflow until you are needed (Section 9a). `--approve` approves the rubric after you checked it, then grading follows.
+Run every automatic step of the 3-step workflow until you are needed (Section 9a). `--approve` approves the rubric after it was checked, then grading follows. `--out-of 100` reports grades out of 100 (remembered for the project).
 
 ```text
 python -m ai_grader status [PROJECT_ID]
 ```
 
-Show the 5 stages (done, next, not yet), what needs attention, and what comes next. Without a project, list every project and its stage. Read-only; counts only, no student names. Add `--json` for machine-readable output.
+Show the 3 steps (done, next, not yet), what needs attention, and what comes next. Without a project, list every project and its stage. Read-only; counts only, no student names. Add `--json` for machine-readable output.
 
 ```text
 python -m ai_grader inspect PROJECT_PATH

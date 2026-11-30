@@ -4,7 +4,9 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from ai_grader.project_preparation import prepare_project
+from ai_grader.project_preparation import (
+    PreparationResponseError, parse_json_response, prepare_project,
+)
 
 
 def valid_artifacts():
@@ -105,6 +107,62 @@ class ProjectPreparationTests(unittest.TestCase):
                 "reference/reference_solution.md",
             ):
                 self.assertFalse((root / relative_path).exists())
+
+    def test_raw_tabs_and_line_breaks_inside_strings_are_accepted(self):
+        # A model wrote a literal tab in a long Markdown field (MSPE 49600 P4).
+        text = '{"a": "col1\tcol2", "b": "line one\nline two"}'
+        self.assertIn("\t", text)
+        self.assertEqual(parse_json_response(text),
+                         {"a": "col1\tcol2", "b": "line one\nline two"})
+
+    def test_response_with_raw_control_characters_writes_the_drafts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_project(root)
+            artifacts = valid_artifacts()
+            artifacts["instructor_rubric"] += "\n\n| Item | Points |\n|\tTask 1\t| 10 |"
+            # json.dumps escapes the tab; put it back raw, as the model did.
+            text = json.dumps(artifacts).replace("\\t", "\t")
+            self.assertIn("\t", text)
+            client = SimpleNamespace(responses=FakeResponses(text))
+
+            prepare_project(root, client=client)
+
+            rubric = (root / "rubric" / "instructor_rubric.md").read_text(encoding="utf-8")
+            self.assertIn("|\tTask 1\t| 10 |", rubric)
+
+    def test_unreadable_response_is_saved_and_nothing_else_written(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_project(root)
+            client = SimpleNamespace(responses=FakeResponses('{"project_instructions": '))
+
+            with self.assertRaises(PreparationResponseError) as caught:
+                prepare_project(root, client=client)
+
+            saved = Path(caught.exception.response_path)
+            self.assertEqual(saved.parent.resolve(), (root / "grader").resolve())
+            self.assertTrue(saved.name.startswith("invalid_preparation_response_"))
+            self.assertEqual(saved.read_text(encoding="utf-8"), '{"project_instructions": ')
+            self.assertIsInstance(caught.exception, ValueError)
+            for relative_path in ("project/project_instructions.md",
+                                  "rubric/instructor_rubric.md",
+                                  "reference/reference_solution.md"):
+                self.assertFalse((root / relative_path).exists())
+
+    def test_instructor_scripts_reach_the_prompt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_project(root)
+            (root / "project" / "solve_project.py").write_text(
+                "print('reference RMSE', 0.123)", encoding="utf-8")
+            responses = FakeResponses(json.dumps(valid_artifacts()))
+
+            prepare_project(root, client=SimpleNamespace(responses=responses))
+
+            prompt = responses.calls[0]["input"]
+            self.assertIn("SOURCE: project/solve_project.py", prompt)
+            self.assertIn("print('reference RMSE', 0.123)", prompt)
 
 
 if __name__ == "__main__":

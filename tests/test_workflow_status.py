@@ -71,18 +71,27 @@ class ProjectBuilder:
         path.write_text(json.dumps(spec), encoding="utf-8")
         return path
 
-    def prepare(self, students=4, spec_sha="current"):
+    def prepare(self, students=4, spec_sha="current", record=False):
         from ai_grader.submission_checks import spec_fingerprint
+        from ai_grader.workflow_records import submissions_fingerprint, update_record
         grader = self.project / "grader"
         specs = sorted(grader.glob("grading_spec_v*.json"))
-        sha = spec_fingerprint(json.loads(specs[-1].read_text())) if spec_sha == "current" else spec_sha
+        if spec_sha == "current" and specs:
+            sha = spec_fingerprint(json.loads(specs[-1].read_text()))
+        else:
+            sha = None if spec_sha == "current" else spec_sha
         (grader / "submission_manifest.json").write_text(json.dumps({
             "submission_count": students, "unparsed_folder_count": 0,
-            "submissions": [{"student_id": f"Student_{i + 1:03d}",
-                             "deliverable_checks": {"spec_sha256": sha}}
+            "repository_evidence": {"fetch_status_counts": {"cloned": students}},
+            "submissions": [{"student_id": f"Student_{i + 1:03d}", "files": [],
+                             "deliverable_checks": ({"spec_sha256": sha} if sha else {})}
                             for i in range(students)]}), encoding="utf-8")
         (grader / "student_map.json").write_text("{}", encoding="utf-8")
         (grader / "anonymized_submissions").mkdir(exist_ok=True)
+        if record:
+            update_record(self.project, preparation={
+                "submissions_sha256": submissions_fingerprint(self.project),
+                "students": students})
 
     def grade(self, run=1, students=4, invalid=0, spec="grading_spec_v001.json"):
         run_path = self.project / "grader" / "grading_runs" / f"run_v{run:03d}"
@@ -95,7 +104,7 @@ class ProjectBuilder:
             {"model": "gpt-5.5", "grading_spec": spec, "results": results}), encoding="utf-8")
         return run_path
 
-    def review(self, run_path, filled, students=4, version=1):
+    def review(self, run_path, filled=0, students=4, version=1):
         path = run_path / f"instructor_review_v{version:03d}.csv"
         with path.open("w", encoding="utf-8-sig", newline="") as stream:
             writer = csv.writer(stream)
@@ -106,15 +115,35 @@ class ProjectBuilder:
                                  "92" if index < filled else "", "Good work."])
         return path
 
-    def finalize(self, run_path):
+    def finalize(self, run_path, students=4, flagged=1, out_of=None):
+        """A finalization and the two results files, as continue writes them."""
+        from ai_grader.results import write_results
         final = self.project / "grader" / "finalizations" / run_path.name / "finalization_v001"
         final.mkdir(parents=True)
-        (final / "final_grades_for_brightspace.csv").write_text("x\n", encoding="utf-8")
+        records = [{"student_id": f"Student_{i + 1:03d}", "username": USERNAMES[i],
+                    "name": NAMES[i], "final_grade": 90, "max_points": 100,
+                    "feedback": "", "comment": "Very good work!\n\nGood.\n\nPoints lost: Plot (-10)."}
+                   for i in range(students)]
+        (final / "final_grades.json").write_text(json.dumps({"students": records}),
+                                                 encoding="utf-8")
+        with (final / "demo_instructor_summary.csv").open("w", encoding="utf-8",
+                                                           newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["actual_student_name", "anonymous_student_id",
+                             "preliminary_baseline_score", "task_1_score",
+                             "task_1_feedback", "flag"])
+            for i in range(students):
+                writer.writerow([NAMES[i], f"Student_{i + 1:03d}", "90", "90", "Fine.",
+                                 "Check the plot" if i < flagged else ""])
+        spec = {"project": {"total_points": 100},
+                "tasks": [{"task_id": "T1", "title": "Task I: Everything", "max_points": 100}]}
+        write_results(self.project, final, spec, {}, out_of)
         return final
 
     def ready_to_grade(self):
         self.set_up_folders()
         self.add_files()
+        self.prepare(spec_sha=None)
         self.add_drafts()
         self.add_spec(status="approved")
 
@@ -130,10 +159,10 @@ class ProjectBuilder:
 class StatusTests(ProjectBuilder, unittest.TestCase):
     CONTINUE = "python -m ai_grader continue demo_fa26_prj3"
 
-    def test_five_stages(self):
+    def test_three_stages(self):
         state = self.state()
         self.assertEqual([item["title"] for item in state["stages"]],
-                         ["Set up", "Rubric", "Grade", "Review grades", "Finalize"])
+                         ["Set up", "Rubric", "Grade"])
 
     def test_dropped_files_are_sorted_by_continue(self):
         (self.project / "Project 3 Download Nov 9, 2026 112 PM.zip").write_bytes(b"PK")
@@ -155,17 +184,40 @@ class StatusTests(ProjectBuilder, unittest.TestCase):
         state = self.state()
         self.assertIn("assignment PDF", state["next"]["text"])
 
-    def test_rubric_is_drafted_then_waits_for_approval(self):
+    def test_loose_solution_scripts_are_sorted_and_read(self):
+        self.set_up_folders()
+        (self.project / "solve_project.py").write_text("print(1)", encoding="utf-8")
+        state = self.state()
+        self.assertEqual(state["next"].get("key"), "setup")
+        (self.project / "project" / "solve_project.py").write_text("print(1)", encoding="utf-8")
+        (self.project / "solve_project.py").unlink()
+        state = self.state()
+        # A script alone is not the assignment, and it is not reported as unread.
+        self.assertIn("assignment PDF", state["next"]["text"])
+        self.assertFalse(any("not read" in warning for warning in state["warnings"]))
+        self.add_files()
+        self.assertEqual(self.state()["next"].get("key"), "prepare")
+
+    def test_set_up_anonymizes_before_the_rubric(self):
         self.set_up_folders(unrecognized=1)
         self.add_files(docx=True)
         state = self.state()
+        self.assertEqual((state["current_stage"], state["next"]["key"]), ("setup", "prepare"))
+        self.assertIn("Anonymize", state["next"]["text"])
+        self.prepare(spec_sha=None, record=True)
+        state = self.state()
         self.assertEqual(stage(state, "setup")["state"], "done")
+        self.assertIn("anonymized (GitHub: 4 cloned)", stage(state, "setup")["detail"])
         self.assertEqual((state["current_stage"], state["next"]["key"]), ("rubric", "draft"))
         warnings = " ".join(state["warnings"])
         self.assertIn("1 folder in submissions\\ is not named like a Brightspace", warnings)
         self.assertIn("1 file in project\\ is not read", warnings)
         self.assert_private(state)
 
+    def test_rubric_is_drafted_then_waits_for_approval(self):
+        self.set_up_folders()
+        self.add_files()
+        self.prepare(spec_sha=None)
         self.add_drafts()
         self.assertEqual(self.state()["next"]["key"], "spec")
         self.add_spec(status="draft", unresolved=2)
@@ -173,6 +225,7 @@ class StatusTests(ProjectBuilder, unittest.TestCase):
         state = self.state()
         self.assertEqual(state["next"]["who"], "you")
         self.assertIn("upload grader\\review_package_v001.zip", state["next"]["text"])
+        self.assertIn("put the ZIP it returns in", state["next"]["text"])
         self.assertIn("2 open questions", state["next"]["text"])
         self.assertEqual(state["next"]["command"], self.CONTINUE + " --approve")
         self.assertIn("grading_spec_v001.json: draft, 2 open questions",
@@ -181,14 +234,17 @@ class StatusTests(ProjectBuilder, unittest.TestCase):
     def test_partial_drafts(self):
         self.set_up_folders()
         self.add_files()
+        self.prepare(spec_sha=None)
         self.add_drafts(count=2)
         state = self.state()
         self.assertEqual(state["next"]["who"], "you")
         self.assertIn("Only 2 of the 3 rubric drafts exist", state["next"]["text"])
 
-    def test_reviewed_spec_and_changed_rubric(self):
+    def test_reviewed_spec_and_changed_rubric_by_file_times(self):
+        # Projects specified before the workflow record: file times decide.
         self.set_up_folders()
         self.add_files()
+        self.prepare(spec_sha=None)
         self.add_drafts()
         spec = self.add_spec(status="draft")
         old = time.time() - 50
@@ -203,9 +259,72 @@ class StatusTests(ProjectBuilder, unittest.TestCase):
         self.assertEqual(state["next"]["key"], "spec")
         self.assertTrue(state["facts"]["rubric_changed"])
 
+    def test_reviewed_spec_and_changed_rubric_by_content(self):
+        from ai_grader.workflow_continue import _record_rubric
+        self.set_up_folders()
+        self.add_files()
+        self.prepare(spec_sha=None)
+        self.add_drafts()
+        reviewed = self.project / "grader" / "grading_spec_reviewed.json"
+        reviewed.write_text('{"a": 1}', encoding="utf-8")
+        spec = self.add_spec(status="draft")
+        _record_rubric(self.project, spec)
+        # File times that would mislead (ZIP extraction): newer drafts, older spec.
+        new, old = time.time() + 300, time.time() - 300
+        for path in [reviewed, *(self.project / folder for folder in ())]:
+            os.utime(path, (new, new))
+        os.utime(self.project / "rubric" / "instructor_rubric.md", (new, new))
+        os.utime(spec, (old, old))
+        state = self.state()
+        self.assertFalse(state["facts"]["rubric_changed"])
+        self.assertFalse(state["facts"]["reviewed_spec_waiting"])
+        self.assertEqual(state["next"]["who"], "you")
+        reviewed.write_text('{"a": 2}', encoding="utf-8")
+        self.assertEqual(self.state()["next"]["key"], "install_reviewed")
+        reviewed.write_text('{"a": 1}', encoding="utf-8")
+        (self.project / "rubric" / "instructor_rubric.md").write_text("# Edited\n",
+                                                                      encoding="utf-8")
+        os.utime(self.project / "rubric" / "instructor_rubric.md", (old, old))
+        state = self.state()
+        self.assertTrue(state["facts"]["rubric_changed"])
+        self.assertEqual(state["next"]["key"], "spec")
+
+    def test_a_reviewed_zip_in_the_project_folder_is_installed(self):
+        import zipfile
+        self.set_up_folders()
+        self.add_files()
+        self.prepare(spec_sha=None)
+        self.add_drafts()
+        self.add_spec(status="draft")
+        with zipfile.ZipFile(self.project / "demo_reviewed.zip", "w") as archive:
+            archive.writestr("grader/grading_spec_reviewed.json", "{}")
+            archive.writestr("rubric/instructor_rubric.md", "# Reviewed\n")
+        state = self.state()
+        self.assertEqual(state["next"]["key"], "install_reviewed")
+        self.assertEqual(state["facts"]["reviewed_zips"], ["demo_reviewed.zip"])
+        self.assertEqual(stage(state, "setup")["state"], "done")   # Not a Brightspace ZIP.
+
+    def test_a_reviewed_zip_already_extracted_by_hand_is_not_installed_again(self):
+        import zipfile
+        self.set_up_folders()
+        self.add_files()
+        self.prepare(spec_sha=None)
+        self.add_drafts()
+        spec = self.add_spec(status="approved")
+        reviewed = self.project / "grader" / "grading_spec_reviewed.json"
+        reviewed.write_text('{"reviewed": 1}', encoding="utf-8")
+        old = time.time() - 60
+        os.utime(reviewed, (old, old))
+        with zipfile.ZipFile(self.project / "demo_reviewed.zip", "w") as archive:
+            archive.writestr("grader/grading_spec_reviewed.json", '{"reviewed": 1}')
+        state = self.state()
+        self.assertEqual(state["facts"]["reviewed_zips"], [])
+        self.assertEqual(stage(state, "rubric")["state"], "done")
+
     def test_course_policy_is_installed_before_the_rubric_only(self):
         self.set_up_folders()
         self.add_files()
+        self.prepare(spec_sha=None)
         policies = self.workspace / "projects" / "_policies"
         policies.mkdir()
         (policies / "demo_fa26.md").write_text("minimum_attempted_fraction: 0.5\n",
@@ -219,17 +338,17 @@ class StatusTests(ProjectBuilder, unittest.TestCase):
         self.ready_to_grade()
         state = self.state()
         self.assertEqual((state["current_stage"], state["next"]["key"]), ("grade", "grade"))
-        self.prepare()
+        self.assertFalse(state["facts"]["checks_current"])     # continue refreshes them.
         run_path = self.grade(invalid=1)
         state = self.state()
         self.assertEqual(state["next"]["key"], "grade")
         self.assertIn("1 not scored", stage(state, "grade")["detail"])
         run_path = self.grade(run=2)
+        self.review(run_path)
         state = self.state()
-        self.assertEqual(state["next"]["key"], "grade")
-        self.assertIn("review sheet not written yet", stage(state, "grade")["detail"])
-        self.review(run_path, filled=0)
-        self.assertEqual(self.state()["current_stage"], "review")
+        self.assertEqual((state["current_stage"], state["next"]["key"]), ("grade", "grade"))
+        self.assertEqual(state["next"]["text"],
+                         "Write the summary and detailed results files (no AI request).")
 
     def test_unrecognized_folder_blocks_grading(self):
         self.ready_to_grade()
@@ -239,60 +358,108 @@ class StatusTests(ProjectBuilder, unittest.TestCase):
         self.assertIn("Rename the submission folders", state["next"]["text"])
         self.assert_private(state)
 
-    def test_student_added_after_anonymizing(self):
-        self.ready_to_grade()
-        self.prepare(students=3)
-        state = self.state()
-        self.assertEqual(state["next"]["key"], "grade")
+    def test_submissions_changed_after_anonymizing(self):
+        self.set_up_folders()
+        self.add_files()
+        self.prepare(spec_sha=None, record=True)
+        self.add_drafts()
+        self.add_spec(status="approved")
+        self.assertEqual(self.state()["next"]["key"], "grade")
+        late = (self.project / "submissions" /
+                "100009-2000 - astudent Avery Student - Oct 9, 2026 718 PM")
+        late.mkdir()
+        (late / "late.ipynb").write_text("{}", encoding="utf-8")
+        state = self.state()                     # Same students, one more attempt.
+        self.assertEqual((state["current_stage"], state["next"]["key"]), ("setup", "prepare"))
         self.assertIn("continue prepares them again", " ".join(state["warnings"]))
-        self.grade(students=3)
+        self.grade()
         state = self.state()
         self.assertEqual(state["next"]["who"], "you")
         self.assertIn("archive-grading", " ".join(state["warnings"]))
 
     def test_newer_spec_needs_a_new_run(self):
         self.ready_to_grade()
-        self.prepare()
         run_path = self.grade()
-        self.review(run_path, filled=4)
+        self.review(run_path)
+        self.finalize(run_path)
         self.add_spec(version=2, status="approved")
         state = self.state()
         self.assertEqual(state["next"]["key"], "grade")
         self.assertTrue(state["facts"]["stale_run"])
 
-    def test_review_then_finalize_then_brightspace(self):
+    def test_results_then_your_edits_then_done(self):
+        from ai_grader.results import results_paths
         self.ready_to_grade()
-        self.prepare()
         run_path = self.grade()
-        review = self.review(run_path, filled=3)
-        state = self.state()
-        self.assertEqual((state["current_stage"], state["next"]["who"]), ("review", "you"))
-        self.assertIn("3 of 4 grades entered", stage(state, "review")["detail"])
-        self.assertIn("instructor_review_v001.csv", state["next"]["text"])
-        self.assert_private(state)
-
-        review = self.review(run_path, filled=4, version=2)
-        state = self.state()
-        self.assertEqual((state["current_stage"], state["next"]["key"]), ("finalize", "finalize"))
-        final = self.finalize(run_path)
+        self.review(run_path)
+        self.finalize(run_path)
         state = self.state()
         self.assertIsNone(state["current_stage"])
         self.assertEqual(state["next"]["who"], "you")
-        self.assertIn("Brightspace", state["next"]["text"])
-        later = time.time() + 60
-        os.utime(review, (later, later))
-        state = self.state()
-        self.assertEqual(state["next"]["key"], "finalize")
-        self.assertIn("review sheet changed since", stage(state, "finalize")["detail"])
-        self.assertTrue(final.is_dir())
+        self.assertIn("results\\demo_fa26_prj3_grades_summary.csv", state["next"]["text"])
+        self.assertIn("1 student flagged for a check", state["next"]["text"])
+        self.assertIn("results written, 1 student to check", stage(state, "grade")["detail"])
+        self.assert_private(state)
 
-    def test_unreadable_review_file(self):
+        summary, detailed = results_paths(self.project)
+        with detailed.open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.reader(stream))
+        header = rows[0]
+        rows[1][header.index("Your Grade (out of 100)")] = "95"
+        rows[1][header.index("Reason")] = "Regrade request"
+        with detailed.open("w", encoding="utf-8-sig", newline="") as stream:
+            csv.writer(stream).writerows(rows)
+        state = self.state()
+        self.assertEqual((state["current_stage"], state["next"]["key"]), ("grade", "grade"))
+        self.assertIn("Apply your 1 change", state["next"]["text"])
+
+        rows[1][header.index("Your Grade (out of 100)")] = "ninety"
+        with detailed.open("w", encoding="utf-8-sig", newline="") as stream:
+            csv.writer(stream).writerows(rows)
+        state = self.state()
+        self.assertEqual(state["next"]["who"], "you")
+        self.assertIn("is not a grade from 0 to 100", " ".join(state["warnings"]))
+
+    def test_a_hand_edited_summary_is_never_overwritten(self):
+        from ai_grader.results import results_paths
         self.ready_to_grade()
-        self.prepare()
         run_path = self.grade()
-        (run_path / "instructor_review_v001.csv").write_bytes(b"student_id\xff\xfe\x00bad")
+        self.review(run_path)
+        self.finalize(run_path)
+        summary, _ = results_paths(self.project)
+        text = summary.read_text(encoding="utf-8-sig").replace(",90,", ",88,", 1)
+        summary.write_text(text, encoding="utf-8-sig")
+        state = self.state()
+        self.assertEqual(state["next"]["who"], "you")
+        self.assertIn("was changed by hand", " ".join(state["warnings"]))
+        # Opening and saving it unchanged (other bytes, same values) is not an edit.
+        summary.write_text(text.replace(",88,", ",90,").replace("\r\n", "\n"),
+                           encoding="utf-8-sig")
+        self.assertIsNone(self.state()["current_stage"])
+
+    def test_detailed_file_saved_in_another_encoding(self):
+        from ai_grader.results import results_paths
+        self.ready_to_grade()
+        run_path = self.grade()
+        self.review(run_path)
+        self.finalize(run_path)
+        _, detailed = results_paths(self.project)
+        detailed.write_bytes(detailed.read_bytes()[3:] + "Jos\xe9".encode("cp1252"))
         state = self.state()
         self.assertIn("CSV UTF-8", " ".join(state["warnings"]))
+        self.assertEqual(state["next"]["who"], "you")
+
+    def test_grades_out_of_another_total(self):
+        from ai_grader.workflow_records import save_setting
+        from ai_grader.results import results_paths
+        self.ready_to_grade()
+        run_path = self.grade()
+        self.review(run_path)
+        self.finalize(run_path)
+        save_setting(self.project, "out_of", 85.0)
+        state = self.state()
+        self.assertEqual(state["next"]["key"], "grade")     # Rewrite with the new scale.
+        self.assertIn("grades out of 85", stage(state, "grade")["detail"])
 
     # Finding the project.
 
@@ -325,8 +492,7 @@ class StatusTests(ProjectBuilder, unittest.TestCase):
         self.assertEqual([item["project"] for item in overview],
                          ["demo_fa26_prj3", "other_fa26_prj2"])
         text = format_overview(self.workspace / "projects", overview)
-        self.assertIn("stage 2 of 5: Rubric (run continue)", text)
-        self.assertIn("stage 1 of 5: Set up (run continue)", text)
+        self.assertIn("stage 1 of 3: Set up (run continue)", text)
 
     # The command.
 
@@ -345,16 +511,18 @@ class StatusTests(ProjectBuilder, unittest.TestCase):
     def test_cli_text_json_and_list(self):
         self.set_up_folders(unrecognized=1)
         self.add_files()
+        self.prepare(spec_sha=None)
         text = self.run_cli("demo_fa26_prj3")
         self.assertIn("[done] 1. Set up", text)
         self.assertIn("[next] 2. Rubric", text)
+        self.assertIn("[    ] 3. Grade", text)
         self.assertIn("Needs attention:", text)
         self.assertIn(self.CONTINUE, text)
         for secret in NAMES + USERNAMES + ["LateStudent"]:
             self.assertNotIn(secret, text)
         data = json.loads(self.run_cli("demo_fa26_prj3", "--json"))
         self.assertEqual(data["current_stage"], "rubric")
-        self.assertIn("demo_fa26_prj3  stage 2 of 5", self.run_cli())
+        self.assertIn("demo_fa26_prj3  stage 2 of 3", self.run_cli())
 
     def test_status_writes_nothing(self):
         self.set_up_folders()

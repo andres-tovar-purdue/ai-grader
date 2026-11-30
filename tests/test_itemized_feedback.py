@@ -15,7 +15,8 @@ from ai_grader.brightspace import FINAL_CSV_FILENAME
 from ai_grader.cli import main
 from ai_grader.itemized_feedback import (
     LABEL_CACHE_FILENAME, deduction_items, deduction_labels, deductions_cell,
-    display_points, fallback_label, itemized_comment, label_problem, parse_deductions_cell,
+    display_points, fallback_label, has_opener, itemized_comment, label_problem, opener,
+    parse_deductions_cell,
 )
 from ai_grader.reporting import generate_review_report
 from ai_grader.rounding import apply_rounding
@@ -64,41 +65,70 @@ class CommentTests(unittest.TestCase):
         text, problem = itemized_comment(self.CELL, 99, 99, 99, 100, "Strong work overall.")
         self.assertIsNone(problem)
         self.assertEqual(text, (
+            "Very good work!\n\nStrong work overall.\n\n"
             "Points lost: Validation plot has no 45-degree line (-0.5); penalty table lacks "
-            "violation (-1); README has no recommendation (-0.5). Rounded up (+1). "
-            "Grade: 99/100. Strong work overall."))
+            "violation (-1); README has no recommendation (-0.5). Rounded up (+1)."))
         self.assertAlmostEqual(100 + sum(parenthesized(text)), 99)
+
+    def test_the_instructors_layout(self):
+        text, _ = itemized_comment(
+            "No repository link submitted (-2); No README verifiable (-1); No verifiable "
+            "commits (-1)", 81, 81, 81, 85, "Your modeling work was complete.")
+        self.assertEqual(text, (
+            "Very good work!\n\nYour modeling work was complete.\n\n"
+            "Points lost: No repository link submitted (-2); No README verifiable (-1); "
+            "No verifiable commits (-1)."))
+        self.assertNotIn("Grade:", text)
+
+    def test_openers_by_grade(self):
+        for grade, expected in [(100, "Excellent work!"), (99.5, "Very good work!"),
+                                (90, "Very good work!"), (89.5, "Good work!"),
+                                (85, "Good work!"), (84.5, "Solid work!"), (80, "Solid work!"),
+                                (79.5, "Thank you for your work on this project.")]:
+            self.assertEqual(opener(grade, 100), expected, grade)
+        self.assertEqual(opener(76.5, 85), "Very good work!")       # 90% of 85.
+
+    def test_a_comment_that_already_opens_with_praise_gets_no_second_opener(self):
+        self.assertTrue(has_opener("Excellent! Clear model."))
+        self.assertTrue(has_opener("Great job! Clear model."))
+        self.assertFalse(has_opener("Your model is clear and the report is complete!"))
+        self.assertFalse(has_opener("Clear model."))
+        text, _ = itemized_comment("", 100, 100, 100, 100, "Great job! Clear model.")
+        self.assertEqual(text, "Great job! Clear model.")
 
     def test_late_penalty_with_a_reason(self):
         text, _ = itemized_comment(self.CELL, 99, 79, 79, 100, "Good work.",
                                    adjustment_reason="Late submission.")
-        self.assertIn("Rounded up (+1). Late submission (-20). Grade: 79/100. Good work.", text)
+        self.assertTrue(text.startswith("Thank you for your work on this project.\n\nGood work."))
+        self.assertTrue(text.endswith("README has no recommendation (-0.5); Late submission "
+                                      "(-20). Rounded up (+1)."))
         self.assertAlmostEqual(100 + sum(parenthesized(text)), 79)
 
     def test_instructor_change_without_a_reason(self):
         text, _ = itemized_comment(self.CELL, 99, 100, 100, 100, "")
-        self.assertIn("Instructor adjustment (+1). Grade: 100/100.", text)
-        self.assertTrue(text.endswith("Grade: 100/100."))
+        self.assertTrue(text.startswith("Excellent work!\n\nPoints lost:"))
+        self.assertTrue(text.endswith("Rounded up (+1). Instructor adjustment (+1)."))
         self.assertAlmostEqual(100 + sum(parenthesized(text)), 100)
 
     def test_curve_after_the_instructor_grade(self):
         text, _ = itemized_comment(self.CELL, 99, 99, 100, 100, "Nice.")
-        self.assertIn("Rounded up (+1). Final adjustment (+1). Grade: 100/100.", text)
+        self.assertTrue(text.endswith("Rounded up (+1). Final adjustment (+1)."))
 
     def test_full_marks_keep_the_comment(self):
-        self.assertEqual(itemized_comment("", 100, 100, 100, 100, "Excellent work."),
-                         ("Excellent work.", None))
-        text, _ = itemized_comment("", 100, 80, 80, 100, "Excellent work.",
+        self.assertEqual(itemized_comment("", 100, 100, 100, 100, "Clear and complete."),
+                         ("Excellent work!\n\nClear and complete.", None))
+        text, _ = itemized_comment("", 100, 80, 80, 100, "Clear and complete.",
                                    adjustment_reason="Late submission")
-        self.assertEqual(text, "Late submission (-20). Grade: 80/100. Excellent work.")
+        self.assertEqual(text, "Solid work!\n\nClear and complete.\n\n"
+                               "Points lost: Late submission (-20).")
 
     def test_points_lost_but_nothing_itemized_keeps_the_comment(self):
         self.assertEqual(itemized_comment("", 82, 82, 82, 100, "Solid model."),
-                         ("Solid model.", None))
+                         ("Solid work!\n\nSolid model.", None))
 
     def test_unreadable_item_is_kept_without_the_balancing_line(self):
         text, problem = itemized_comment("Several small issues", 97, 97, 97, 100, "Ok.")
-        self.assertEqual(text, "Points lost: Several small issues. Grade: 97/100. Ok.")
+        self.assertEqual(text, "Very good work!\n\nOk.\n\nPoints lost: Several small issues.")
         self.assertIsNotNone(problem)
 
     def test_random_runs_always_add_up(self):
@@ -339,12 +369,12 @@ class ReviewSheetTests(unittest.TestCase):
         final_dir = self.root / "grader" / "finalizations" / "run_v001" / "finalization_v001"
         final = {row["Username"]: row for row in read_rows(final_dir / FINAL_CSV_FILENAME)}
         self.assertEqual(final["asample"]["Comment"], (
+            "Thank you for your work on this project.\n\nSolid work; keep it up.\n\n"
             "Points lost: Validation plot has no 45-degree line (-0.5); Validation discussion "
-            "is brief (-1). Rounded up (+0.5). Late submission (-20). Grade: 79/100. "
-            "Solid work; keep it up."))
+            "is brief (-1); Late submission (-20). Rounded up (+0.5)."))
         self.assertEqual(final["bexample"]["Comment"], (
-            "Points lost: README has no recommendation (-0.5). Rounded up (+0.5). "
-            "Grade: 100/100. Solid work; keep it up."))
+            "Excellent work!\n\nSolid work; keep it up.\n\n"
+            "Points lost: README has no recommendation (-0.5). Rounded up (+0.5)."))
         for row in final.values():
             self.assertAlmostEqual(100 + sum(parenthesized(row["Comment"])),
                                    float(row[next(k for k in row if "Grade" in k)]))

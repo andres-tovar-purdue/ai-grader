@@ -1,16 +1,19 @@
 """
-continue: run every automatic step of the 5-stage workflow until the
+continue: run every automatic step of the 3-step workflow until the
 instructor is needed, then stop and say what is needed.
 
-    1 Set up         sort the dropped files; unpack the Brightspace ZIP;
-                     install the course policy
-    2 Rubric         draft the rubric (AI), generate the specification (AI;
-                     course policy enforced), write the review package; the
-                     instructor checks it with Claude and approves (--approve)
-    3 Grade          anonymize, grade (AI), retry failed students once, write
-                     the review sheet (AI comments and deduction labels)
-    4 Review grades  the instructor enters the grades
-    5 Finalize       final grades, comments and Brightspace files
+    1 Set up   sort the dropped files; unpack the Brightspace ZIP; install the
+               course policy; anonymize the submissions and download the
+               GitHub repositories; print a checklist (counts only)
+    2 Rubric   draft the rubric (AI) and the specification (AI; course policy
+               enforced), write the review package; the instructor has it
+               checked (for example by Claude), drops the returned ZIP in the
+               project folder and approves (--approve)
+    3 Grade    grade (AI), retry failed students once, write the short
+               comments, then results\\NAME_grades_summary.csv and
+               results\\NAME_grades_detailed.csv. The AI grade stands unless
+               the instructor types Your Grade / Reason / Comment in the
+               detailed file; the next continue applies those edits.
 
 Every step is one of the existing commands, run in order and versioned as
 before; nothing is overwritten. Each step prints counts and file names that
@@ -20,7 +23,7 @@ AI Grader creates, never student names.
 import os
 from pathlib import Path
 
-from ai_grader.workflow_status import project_state
+from ai_grader.workflow_status import counted, project_state
 
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -95,6 +98,7 @@ def _generate_spec(project_path, say, response_path=None):
                     f"The grading specification failed AI Grader's checks: {problems}."
                     + where) from None
             say(f"The specification failed AI Grader's checks ({problems}); asking again.")
+    _record_rubric(project_path, output_path)
     filled = derived_presence_deliverables(spec)
     split = "attempted but incomplete" in spec.get("notes", "")
     say(f"Grading specification written: grader\\{output_path.name} "
@@ -102,6 +106,24 @@ def _generate_spec(project_path, say, response_path=None):
         + (", course policy applied" if split else "")
         + (f", file-presence patterns filled for {len(filled)}" if filled else "") + ").")
     return output_path
+
+
+def _draft(project_path, say, attempts=2):
+    """The three Markdown drafts; asked again once if the response can't be used."""
+    from ai_grader.project_preparation import PreparationResponseError, prepare_project
+    for attempt in range(1, attempts + 1):
+        try:
+            prepare_project(project_path)
+            return
+        except PreparationResponseError as error:
+            saved = Path(error.response_path).name
+            if attempt == attempts:
+                raise ContinueStopped(
+                    f"The AI's rubric drafts could not be used ({error.problem}). Nothing "
+                    f"was written; the responses are saved in grader\\ (latest: {saved}). "
+                    "Run continue again to ask again, or share the saved file with Claude "
+                    "(it holds no student data).") from None
+            say(f"  The AI's drafts could not be used ({error.problem}); asking again.")
 
 
 def _approve(project_path, state, say):
@@ -123,32 +145,87 @@ def _approve(project_path, state, say):
     say(f"Rubric approved by {approved_by}: grader\\{spec_path.name}")
 
 
+def _prepare(project_path, say):
+    """Anonymize the submissions and download the repositories; print a checklist."""
+    from ai_grader.grading_validation import artifact_review_reasons
+    from ai_grader.submission_processing import write_submission_manifest
+    from ai_grader.workflow_records import submissions_fingerprint, update_record
+
+    say("Anonymizing the submissions and downloading the GitHub repositories (no AI "
+        "request)...")
+    _, _, manifest = write_submission_manifest(project_path)
+    update_record(project_path, preparation={
+        "submissions_sha256": submissions_fingerprint(project_path),
+        "students": manifest["submission_count"]})
+    facts = project_state(project_path)["facts"]
+    say("Set-up checklist:")
+    say(f"  Assignment: {counted(facts['assignment_files'], 'file')} read, "
+        f"{counted(facts['datasets'], 'dataset')}, course policy "
+        + ("installed" if facts["policy"] else "none"))
+    say(f"  Students: {manifest['submission_count']} anonymized"
+        + (f"; {manifest['unparsed_folder_count']} folder(s) not named like a Brightspace "
+           "submission were skipped (see status)" if manifest.get("unparsed_folder_count")
+           else ""))
+    repositories = manifest.get("repository_evidence") or {}
+    statuses = repositories.get("fetch_status_counts") or {}
+    if statuses:
+        say("  GitHub repositories: " + ", ".join(
+            f"{count} {status.replace('_', ' ')}" for status, count in statuses.items()))
+    unreadable = sum(1 for submission in manifest["submissions"]
+                     if artifact_review_reasons(submission))
+    say(f"  Files AI Grader can't fully read: "
+        + (f"{unreadable} student(s); they will be flagged for you" if unreadable else "none"))
+    if repositories.get("temporary_folders_not_removed"):
+        say("  Some temporary download folders were in use and were left in grader\\; "
+            "the next run removes them.")
+
+
+def _record_rubric(project_path, spec_path):
+    """Remember what this specification was made from (content, not file times)."""
+    from ai_grader.workflow_records import (
+        file_sha256, sources_fingerprints, update_record,
+    )
+    from ai_grader.workflow_status import rubric_sources
+    reviewed = Path(project_path) / "grader" / "grading_spec_reviewed.json"
+    update_record(project_path, rubric={
+        "spec": Path(spec_path).name,
+        "sources": sources_fingerprints(project_path, rubric_sources(project_path)),
+        "reviewed_sha256": file_sha256(reviewed) if reviewed.is_file() else None})
+
+
+def _install_reviewed(project_path, say):
+    """Unpack a reviewed ZIP from the project folder, if any; return the spec path."""
+    from ai_grader.reviewed_intake import (
+        ReviewedPackageError, install_reviewed_package, reviewed_packages,
+    )
+    packages = reviewed_packages(project_path)
+    if len(packages) > 1:
+        raise ContinueStopped("More than one reviewed ZIP is in the project folder ("
+                              + ", ".join(path.name for path in packages)
+                              + "). Keep only the newest one, then run continue again.")
+    if packages:
+        try:
+            written = install_reviewed_package(project_path, packages[0])
+        except ReviewedPackageError as error:
+            raise ContinueStopped(f"{error} Nothing was changed.") from None
+        say(f"Unpacked {packages[0].name}: "
+            + (", ".join(item.replace("/", "\\") for item in written) or "no changed files")
+            + f" (replaced files kept in grader\\history\\; the ZIP moved to "
+              f"grader\\reviewed_packages\\).")
+    return Path(project_path) / "grader" / "grading_spec_reviewed.json"
+
+
 def _grade(project_path, state, say, model=None):
     from ai_grader.grading import grade_submissions
     from ai_grader.reporting import generate_review_report
     from ai_grader.submission_checks import refresh_submission_checks
-    from ai_grader.submission_processing import write_submission_manifest
 
     facts = state["facts"]
-    if not facts["prepared"] or (facts["prepared"]
-                                 and facts["prepared_students"] != facts["submissions"]["students"]
-                                 and not facts["run"]):
-        say("Anonymizing the submissions (no AI request)...")
-        _, _, manifest = write_submission_manifest(project_path)
-        say(f"  {manifest['submission_count']} students anonymized"
-            + (f", {manifest['unparsed_folder_count']} folders skipped"
-               if manifest.get("unparsed_folder_count") else "") + ".")
-        repositories = manifest.get("repository_evidence") or {}
-        statuses = repositories.get("fetch_status_counts") or {}
-        if statuses:
-            say("  GitHub repositories: " + ", ".join(
-                f"{count} {status.replace('_', ' ')}" for status, count in statuses.items()))
-        if repositories.get("temporary_folders_not_removed"):
-            say("  Some temporary download folders were in use and were left in grader\\; "
-                "the next run removes them.")
+    if not facts["prepared"] or (not facts["prepared_current"] and not facts["run"]):
+        _prepare(project_path, say)
         state = project_state(project_path)
         facts = state["facts"]
-    elif not facts["checks_current"]:
+    if not facts["checks_current"] and (not facts["run"] or facts["stale_run"]):
         refresh_submission_checks(project_path)
         say("File-name checks updated for the approved rubric.")
         state = project_state(project_path)
@@ -166,8 +243,7 @@ def _grade(project_path, state, say, model=None):
     if facts["not_scored"]:
         say(f"Asking again for the {facts['not_scored']} student(s) not scored "
             "(the others are reused)...")
-        run_path, _, _, run = grade_submissions(project_path, model=model, resume=True,
-                                                retry_failed=True)
+        grade_submissions(project_path, model=model, resume=True, retry_failed=True)
         state = project_state(project_path)
         facts = state["facts"]
         if facts["not_scored"]:
@@ -177,50 +253,141 @@ def _grade(project_path, state, say, model=None):
                 "names students only by anonymous ID) with Claude.")
         say(f"  {facts['run']}: all {facts['graded']} students scored.")
     if not facts["review_file"]:
-        say("Writing your review sheet (short comments and deduction labels; one small AI "
-            "request)...")
-        stats = {}
-        path = generate_review_report(project_path, facts["run"], use_model_comments=True,
-                                      model=model, comment_stats=stats)
-        say(f"  {path.name} in grader\\grading_runs\\{facts['run']}\\"
-            + (f" (kept your entries from {stats['carried_from']})"
-               if stats.get("carried_over") else ""))
+        say("Writing the short comments and deduction labels (one small AI request)...")
+        generate_review_report(project_path, facts["run"], use_model_comments=True,
+                               model=model, comment_stats={})
+        state = project_state(project_path)
+    _write_results(project_path, state, say)
 
 
-def _finalize(project_path, state, say):
+def _number(value):
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _write_results(project_path, state, say):
+    """Finalize with the AI grades and your edits, then write both results files."""
+    import json
     from ai_grader.finalization import feedback_edits_from_review, finalize_grading
-    from ai_grader.grade_adjustment import AdjustmentError, review_decisions
+    from ai_grader.grade_adjustment import AdjustmentError, read_review
+    from ai_grader.results import ResultsError, results_paths, results_state, write_results
+    from ai_grader.workflow_records import read_record, settings
 
     facts = state["facts"]
     run = facts["run"]
-    review_path = Path(project_path) / "grader" / "grading_runs" / run / facts["review_file"]
+    grader = Path(project_path) / "grader"
+    review_path = grader / "grading_runs" / run / facts["review_file"]
     try:
-        approved, decisions = review_decisions(review_path)
+        fields, rows = read_review(review_path)
     except AdjustmentError as error:
         raise ContinueStopped(str(error)) from None
+    outcome = results_state(project_path)
+    if outcome["problems"]:
+        raise ContinueStopped("The detailed results file can't be used: "
+                              + " ".join(outcome["problems"]))
+    if outcome["summary_edited"]:
+        summary_path, detailed_path = results_paths(project_path)
+        raise ContinueStopped(
+            f"{summary_path.name} was changed by hand and was not overwritten. Delete it and "
+            f"make the change in {detailed_path.name} (Your Grade, Reason or Comment).")
+    record = read_record(project_path).get("results") or {}
+    same_run = (record.get("finalization") or "").startswith(f"finalizations/{run}/")
+    written = record.get("written") or {} if same_run else {}
+    if record.get("written") and not same_run:
+        say("  This is a new grading run: your earlier changes were not carried over (the "
+            "earlier results files are in grader\\history\\).")
+
+    approved, decisions, mine = {}, {}, {}
+    for row in rows:
+        student_id = row["student_id"]
+        ai = _number(row.get("total_agent_score"))
+        before = written.get(student_id, {})
+        edit = outcome["edits"].get(student_id, {}) if same_run else {}
+        if "your_grade" in edit:
+            your = edit["your_grade"]
+        elif student_id in written:
+            your = before.get("your_grade")
+        else:
+            typed = _number(row.get("total_instructor_score"))
+            your = typed if typed is not None and (ai is None or abs(typed - ai) > 1e-9) else None
+        reason = edit.get("reason", before.get("reason",
+                                               (row.get("adjustment_reason") or "").strip()))
+        if "comment" in edit:
+            hand = bool(edit["comment"].strip())
+            comment = edit["comment"].strip()
+        else:
+            hand = bool(before.get("comment_by_hand"))
+            comment = before.get("comment", "") if hand else ""
+        short = (row.get("final_comment") or "").strip() or None
+        grade = your if your is not None else ai
+        if grade is None:
+            raise ContinueStopped(f"{review_path.name} has no AI grade for {student_id}.")
+        approved[student_id] = grade
+        decisions[student_id] = {
+            "final_grade": grade, "comment": comment if hand else short, "ai_grade": ai,
+            "grade_edited_by_hand": False, "comment_edited_by_hand": hand,
+            "deductions": None if hand else ((row.get("deductions") or "")
+                                             if "deductions" in fields else None),
+            "adjustment_reason": reason}
+        mine[student_id] = {"your_grade": your, "reason": reason, "comment_by_hand": hand,
+                            "check": (row.get("flag") or "").strip()}
+
     edits = feedback_edits_from_review(review_path, project_path, run)
     try:
-        output_path, _, txt_paths, validation = finalize_grading(
+        output_path, _, _, validation = finalize_grading(
             project_path, run, approved, None, decisions, True, edits)
     except ValueError as error:
         raise ContinueStopped(f"Not finalized: {error}") from None
-    differ = sum(1 for sid, decision in decisions.items()
-                 if decision.get("ai_grade") is not None
-                 and abs(decision["ai_grade"] - approved[sid]) > 1e-9)
-    say(f"Final grades written: grader\\finalizations\\{run}\\{output_path.name} "
-        f"({len(txt_paths)} students; your grade differs from the AI's for {differ}).")
+    (output_path / "decisions.json").write_text(json.dumps(
+        {"review_file": review_path.name, "opt_out_review": True,
+         "students": {sid: {**mine[sid], "ai_grade": decisions[sid]["ai_grade"],
+                            "final_grade": approved[sid]} for sid in mine}},
+        indent=2) + "\n", encoding="utf-8")
+    snapshot = grader / "grading_runs" / run / "grading_spec_snapshot.json"
+    if not snapshot.is_file():             # Runs from before snapshots were kept.
+        snapshot = grader / json.loads((grader / "grading_runs" / run / "grading_results.json")
+                                       .read_text(encoding="utf-8")).get(
+            "grading_spec", facts["spec"] or "grading_spec_v001.json")
+    spec = json.loads(snapshot.read_text(encoding="utf-8"))
+    out_of = settings(project_path).get("out_of")
+    try:
+        summary_path, detailed_path = write_results(project_path, output_path, spec, mine,
+                                                    out_of)
+    except ResultsError as error:
+        raise ContinueStopped(str(error)) from None
+    yours = sum(1 for item in mine.values() if item["your_grade"] is not None)
+    by_hand = sum(1 for item in mine.values() if item["comment_by_hand"])
+    say(f"Results written: results\\{summary_path.name} and results\\{detailed_path.name} "
+        f"({counted(len(mine), 'student')}"
+        + (f"; your grade for {yours}" if yours else "")
+        + (f"; your comment kept as written for {by_hand}" if by_hand else "")
+        + (f"; grades out of {out_of:g}" if out_of else "") + ").")
+    if outcome["edits"] and same_run:
+        say(f"  Applied your changes for {counted(len(outcome['edits']), 'student')}.")
     unreadable = validation.get("comments_with_unreadable_deductions")
     if unreadable:
         say(f"  Deductions for {', '.join(unreadable)} aren't written as 'label (-points)'; "
             "their comments list them as written.")
 
 
-def continue_project(project_path, approve=False, say=print, model=None):
+def continue_project(project_path, approve=False, say=print, model=None, out_of=None):
     """
     Run the automatic steps until the instructor is needed. Returns the final
     project state. Raises ContinueStopped when a step cannot finish.
+    out_of: report grades out of this many points (0 = the rubric total);
+    remembered for the project.
     """
     project_path = Path(project_path).resolve()
+    if out_of is not None:
+        from ai_grader.workflow_records import save_setting
+        if out_of < 0:
+            raise ContinueStopped("--out-of must be a positive number (0 to report grades "
+                                  "out of the rubric total).")
+        save_setting(project_path, "out_of", float(out_of) or None)
+        say(f"Grades will be reported out of {out_of:g}." if out_of
+            else "Grades will be reported out of the rubric total.")
     done_keys = []
     for _ in range(MAX_STEPS):
         state = project_state(project_path)
@@ -238,34 +405,34 @@ def continue_project(project_path, approve=False, say=print, model=None):
             raise ContinueStopped(f"The step '{key}' did not finish after two tries.")
         done_keys.append(key)
         if key == "setup":
-            say("Stage 1, set up:")
+            say("Step 1, set up:")
             _setup(project_path, say)
+        elif key == "prepare":
+            if "setup" not in done_keys:
+                say("Step 1, set up:")
+            _prepare(project_path, say)
         elif key == "draft":
-            from ai_grader.project_preparation import prepare_project
-            say("Stage 2, rubric: drafting the rubric, instructions and reference solution "
+            say("Step 2, rubric: drafting the rubric, instructions and reference solution "
                 "(one AI request)...")
-            prepare_project(project_path)
+            _draft(project_path, say)
             say("  Drafts written: project\\project_instructions.md, "
                 "rubric\\instructor_rubric.md, reference\\reference_solution.md")
             say("Generating the grading specification (one AI request)...")
             _generate_spec(project_path, say)
             _write_package(project_path, project_state(project_path), say)
         elif key == "spec":
-            say("Stage 2, rubric: generating the grading specification (one AI request)...")
+            say("Step 2, rubric: generating the grading specification (one AI request)...")
             _generate_spec(project_path, say)
             _write_package(project_path, project_state(project_path), say)
         elif key == "install_reviewed":
-            reviewed = project_path / "grader" / "grading_spec_reviewed.json"
-            say("Stage 2, rubric: checking the reviewed specification (no AI request)...")
+            say("Step 2, rubric: checking the reviewed specification (no AI request)...")
+            reviewed = _install_reviewed(project_path, say)
             _generate_spec(project_path, say, response_path=reviewed)
             if not approve:
                 _write_package(project_path, project_state(project_path), say)
         elif key == "grade":
-            say("Stage 3, grade:")
+            say("Step 3, grade:")
             _grade(project_path, state, say, model=model)
-        elif key == "finalize":
-            say("Stage 5, finalize:")
-            _finalize(project_path, state, say)
         else:
             raise ContinueStopped(f"Unknown step: {key}")
     raise ContinueStopped("Stopped after too many steps; run status to see where things stand.")

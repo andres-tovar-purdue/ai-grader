@@ -2,18 +2,24 @@
 Itemized deductions for the student's final comment.
 
 The instructor wants every lost point explained in the comment that goes to
-Brightspace, with the numbers adding up to the grade:
+Brightspace, with the numbers adding up to the grade. Layout (instructor's
+request, MSPE 49600 P4): an opener chosen by the grade, the short comment,
+then the points, each part separated by a blank line:
+
+    Good work!
+
+    <short comment>
 
     Points lost: README has no final recommendation (-0.5); constrained plot
-    has no legend (-0.5). Rounded up (+1). Late submission (-20). Grade:
-    80/100. <short comment>
+    has no legend (-0.5); Late submission (-20). Rounded up (+1).
 
 generate-report writes a `deductions` column (short labels written by the
 model, points taken from the grading run and shown in steps of 0.5) that the
-instructor can edit; finalize-grading turns it into the comment and adds the
-lines that make the numbers add up: the rounding in the student's favor and
+instructor can edit; finalization turns it into the comment and adds the
+entries that make the numbers add up: the rounding in the student's favor and
 any change the instructor made to the total (labeled with
-`adjustment_reason`, e.g. "Late submission").
+`adjustment_reason`, e.g. "Late submission"). Entries that take points away
+are listed under "Points lost"; entries that add points follow it.
 
 Points always come from the grading run, never from the model. Labels are
 anonymous model output, checked for internal grading language; a label that
@@ -203,11 +209,38 @@ def parse_deductions_cell(text):
     return items, readable
 
 
+# Openers by the final grade as a share of the rubric total (instructor's
+# thresholds, 2026-11-29; below 80% added by Claude).
+OPENERS = [
+    (100, "Excellent work!"),
+    (90, "Very good work!"),
+    (85, "Good work!"),
+    (80, "Solid work!"),
+    (0, "Thank you for your work on this project."),
+]
+POINTS_LOST = "Points lost: "
+
+
+def opener(grade, maximum):
+    """The first line of the comment, chosen by the grade's percentage."""
+    percent = 100 * grade / maximum if maximum else 0
+    return next(text for threshold, text in OPENERS if percent >= threshold - 1e-6)
+
+
+OPENING_EXCLAMATION = re.compile(r"^\s*[^.!?\n]{1,40}!")
+
+
+def has_opener(comment):
+    """A comment that already opens with a short exclamation ('Excellent!', 'Great job!')."""
+    match = OPENING_EXCLAMATION.match(comment or "")
+    return bool(match) and len(match.group(0).split()) <= 4
+
+
 def itemized_comment(cell, calculated_grade, approved_total, final_grade, maximum,
                      comment, adjustment_reason=None):
     """
-    The student's comment: the itemized deductions, the lines that make the
-    numbers add up to the final grade, the grade, then the short comment.
+    The student's comment: the opener, the short comment, then the points lost
+    and any points added, so the numbers add up to the final grade.
     Returns (text, problem): problem is None, or why the numbers could not be
     made to add up (an item that isn't 'label (-points)').
 
@@ -219,31 +252,38 @@ def itemized_comment(cell, calculated_grade, approved_total, final_grade, maximu
     comment = (comment or "").strip()
     instructor_change = round(approved_total - calculated_grade, 6)
     curve = round(final_grade - approved_total, 6)
+    paragraphs = [] if has_opener(comment) else [opener(final_grade, maximum)]
+    if comment:
+        paragraphs.append(comment)
     if not items and calculated_grade < maximum - 1e-6:
         # Points were lost but none are itemized (an empty cell): nothing to
         # explain them with, so the comment stays as written.
-        return comment, None
-    if not items and abs(instructor_change) < 1e-6 and abs(curve) < 1e-6:
-        return comment, None
-    parts = []
-    if items:
-        shown = "; ".join(label if value is None else f"{label} ({number(value)})"
-                          for label, value in items)
-        parts.append(f"Points lost: {shown}.")
+        return "\n\n".join(paragraphs), None
+    lost, added = [], []
+    for label, value in items:
+        if value is None:
+            lost.append(label)
+        else:
+            (added if value > 0 else lost).append(f"{label} ({number(value)})")
     problem = None
+    entries = []
     if readable:
         balance = round(calculated_grade - (maximum + sum(value for _, value in items)), 6)
         if abs(balance) >= 1e-6:
-            word = "Rounded up" if balance > 0 else "Rounding"
-            parts.append(f"{word} ({balance:+g}).")
+            entries.append(("Rounded up" if balance > 0 else "Rounding", balance))
     else:
         problem = "an item is not written as 'label (-points)'"
     if abs(instructor_change) >= 1e-6:
         reason = (adjustment_reason or "").strip().rstrip(".") or "Instructor adjustment"
-        parts.append(f"{reason} ({instructor_change:+g}).")
+        entries.append((reason, instructor_change))
     if abs(curve) >= 1e-6:
-        parts.append(f"Final adjustment ({curve:+g}).")
-    parts.append(f"Grade: {number(final_grade)}/{number(maximum)}.")
-    if comment:
-        parts.append(comment)
-    return " ".join(parts), problem
+        entries.append(("Final adjustment", curve))
+    for label, value in entries:
+        (added if value > 0 else lost).append(f"{label} ({value:+g})")
+    points = []
+    if lost:
+        points.append(POINTS_LOST + "; ".join(lost) + ".")
+    points += [f"{entry}." for entry in added]
+    if points:
+        paragraphs.append(" ".join(points))
+    return "\n\n".join(paragraphs), problem

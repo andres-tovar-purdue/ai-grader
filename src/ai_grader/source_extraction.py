@@ -3,7 +3,11 @@ from pathlib import Path
 from pypdf import PdfReader
 
 
-SUPPORTED_PROJECT_EXTENSIONS = {".pdf", ".md", ".txt"}
+# The assignment and other instructor documents.
+DOCUMENT_EXTENSIONS = {".pdf", ".md", ".txt"}
+# Instructor solution or helper scripts, read as plain text.
+CODE_EXTENSIONS = {".py", ".m"}
+SUPPORTED_PROJECT_EXTENSIONS = DOCUMENT_EXTENSIONS | CODE_EXTENSIONS
 
 
 def extract_pdf(path):
@@ -62,7 +66,7 @@ def discover_project_sources(project_path, excluded_paths=()):
 
     if not sources:
         raise RuntimeError(
-            "No readable PDF, Markdown, or plain-text project materials "
+            "No readable PDF, Markdown, plain-text or script project materials "
             f"were found in {source_folder}."
         )
     return sources

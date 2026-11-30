@@ -6,8 +6,8 @@ Brightspace ZIP, the assignment PDF, datasets and an own solution.
 init-project unpacks the Brightspace download into submissions\\; this module
 sorts the instructor's other files:
 
-- PDF, Markdown and text files -> project\\ (assignment and solution;
-  prepare-project reads them);
+- PDF, Markdown, text and script files (.py, .m) -> project\\ (assignment
+  and solution; prepare-project reads them);
 - Word and notebook files -> project\\ too, but they are not read: the
   instructor is asked to save them as PDF;
 - CSV and Excel files -> datasets\\.
@@ -21,7 +21,7 @@ import os
 from pathlib import Path
 
 
-TO_PROJECT = {".pdf", ".md", ".txt"}
+TO_PROJECT = {".pdf", ".md", ".txt", ".py", ".m"}
 TO_PROJECT_UNREAD = {".docx", ".doc", ".ipynb", ".pptx"}
 TO_DATASETS = {".csv", ".xlsx", ".xls", ".tsv", ".json"}
 
