@@ -2,15 +2,27 @@
 
 ## Set up on a new computer
 
-You need Git and Python 3.10 or newer. In PowerShell, from the folder that should hold AI Grader (for example `C:\Users\<username>\code\ai_grader`):
+You need Git and Python 3.10 or newer. First install AI Grader. Paste this into PowerShell (for example a Visual Studio Code terminal); no virtual environment is needed yet, because `install.py` creates it:
 
 ```powershell
+mkdir -Force $HOME\Code\ai_grader
+cd $HOME\Code\ai_grader
 git clone https://github.com/andres-tovar-purdue/ai-grader.git
 cd ai-grader
 python install.py
 ```
 
-`install.py` creates the virtual environment, installs AI Grader, creates the `projects\` folder next to the repository, asks for your OpenAI API key and model to create `.env`, and runs `check-setup` (including one test API request). It is safe to rerun and never overwrites an existing `.env`. If a check fails, fix it (for example, the key in `ai-grader\.env`) and run `python install.py` again. When everything passes, it prints the command to activate the environment and the next step. Part I explains each step.
+Then go back to the workspace, activate the virtual environment and check the setup:
+
+```powershell
+cd ..
+.\ai-grader\.venv\Scripts\Activate.ps1
+python -m ai_grader check-setup
+```
+
+`install.py` creates the virtual environment, installs AI Grader, creates the `projects\` folder next to the repository, asks for your OpenAI API key and model to create `.env`, and runs `check-setup` (including one test API request). It is safe to rerun and never overwrites an existing `.env`. If a check fails, fix it (for example, the key in `ai-grader\.env`) and run `python install.py` again.
+
+Activate the environment from the workspace in every new terminal (Section 7). Part I explains each step and what to do if `git` is not found, `install.py` seems stuck, or PowerShell blocks the activation script.
 
 ---
 
@@ -142,6 +154,8 @@ git clone https://github.com/andres-tovar-purdue/ai-grader.git
 cd ai-grader
 ```
 
+If PowerShell says `git` is not recognized, Git is not installed (or the terminal started before it was). Install Git for Windows from https://git-scm.com/download/win (Visual Studio Code's Source Control view also offers **Download Git for Windows**), then close Visual Studio Code completely, open it again and repeat the commands above.
+
 ---
 
 ## 6. Run the Setup Script
@@ -166,6 +180,8 @@ Use any Python 3.10 or newer; no virtual environment is needed yet. The script:
 7. if every check passes, prints the command to activate the environment and the next step. If a check fails, it says where `.env` is; fix the problem (for example, paste the key into `.env` yourself) and run `python install.py` again. The rerun keeps everything already set up and repeats the check.
 
 It is safe to rerun at any time. It keeps an existing virtual environment and never overwrites or reads an existing `.env`.
+
+The first run can print nothing for several minutes while `pip` downloads and installs the packages. Wait for it; don't press Ctrl+C. If it was interrupted (the terminal shows `KeyboardInterrupt`), run `python install.py` again; it keeps what is already set up.
 
 The workspace should now look like:
 
@@ -194,7 +210,16 @@ The prompt should now begin with `(.venv)`:
 (.venv) PS C:\Users\<username>\code\ai_grader>
 ```
 
-Activate it this way at the start of every work session. `install.py` cannot do this for you: a script cannot change the environment of the terminal that started it.
+Activate it this way, from the workspace, in every new terminal. `install.py` cannot do this for you: a script cannot change the environment of the terminal that started it. Visual Studio Code activates it automatically in new terminals when its Python interpreter is set to `ai-grader\.venv` (**Python: Select Interpreter**); if the prompt already begins with `(.venv)`, there is nothing to do, and activating again does no harm.
+
+If PowerShell says that running scripts is disabled on this system, allow local scripts for your account once, then activate again:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+.\ai-grader\.venv\Scripts\Activate.ps1
+```
+
+To check which Python is active, run `(Get-Command python).Source`; it should end in `ai-grader\.venv\Scripts\python.exe`.
 
 ---
 
