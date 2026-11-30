@@ -393,9 +393,8 @@ def main():
     # continue command
     continue_parser = subparsers.add_parser(
         "continue",
-        help=("Run every automatic step of the 5-stage workflow (set up, rubric, "
-              "grade, review grades, finalize) until you are needed, then say what "
-              "is needed."),
+        help=("Run every automatic step of the 3-step workflow (set up, rubric, "
+              "grade) until you are needed, then say what is needed."),
     )
     continue_parser.add_argument(
         "project",
@@ -411,11 +410,19 @@ def main():
         "--model",
         help="Model for the AI steps. Default: OPENAI_MODEL.",
     )
+    continue_parser.add_argument(
+        "--out-of",
+        type=float,
+        metavar="POINTS",
+        help=("Report grades out of POINTS in the summary (e.g. 100 for a rubric "
+              "worth 85), rounded to one decimal. Remembered for the project; "
+              "0 goes back to the rubric total."),
+    )
 
     # status command
     status_parser = subparsers.add_parser(
         "status",
-        help=("Where a project stands: the 5 stages, done or not, and what comes "
+        help=("Where a project stands: the 3 steps, done or not, and what comes "
               "next. Counts only, no student names."),
     )
     status_parser.add_argument(
@@ -1007,7 +1014,8 @@ def main():
                                   "python -m ai_grader continue mspe_49600_fa26_prj3")
             print(describe_model(args.model))
             print()
-            state = continue_project(target, approve=args.approve, model=args.model)
+            state = continue_project(target, approve=args.approve, model=args.model,
+                                     out_of=args.out_of)
         except StatusError as error:
             print(f"continue: {error}")
             raise SystemExit(1)

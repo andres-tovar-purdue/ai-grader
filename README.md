@@ -61,22 +61,33 @@ stays out of Git; `projects/` is also in `.gitignore`.
 `projects\` folder and API connection. See [USER_MANUAL.md](USER_MANUAL.md) for the
 full workflow.
 
-## The 5 stages: `continue` and `status`
+## Three steps: `continue` and `status`
 
-Grading runs in 5 stages: **Set up → Rubric → Grade → Review grades → Finalize**. Drop
-the Brightspace ZIP, the assignment PDF, datasets and your solution in
-`projects\PROJECT_ID\`, then:
+Grading runs in three steps: **Set up → Rubric → Grade**. Drop the Brightspace ZIP,
+the assignment PDF, datasets and your solution in `projects\PROJECT_ID\`, then:
 
 ```powershell
 python -m ai_grader continue PROJECT_ID             # every automatic step, until you are needed
-python -m ai_grader continue PROJECT_ID --approve   # after checking the rubric package with Claude
+python -m ai_grader continue PROJECT_ID --approve   # after the rubric was checked: approve and grade
 python -m ai_grader status PROJECT_ID               # where things stand (counts only)
 ```
 
-`continue` stops at your three checkpoints (approve the rubric, enter grades, enter them
-in Brightspace) and says exactly what is needed. A course's standing grading policy
-(`projects\_policies\COURSE.md`) is applied to every project of that course. See
-Section 9a of [USER_MANUAL.md](USER_MANUAL.md).
+1. **Set up** sorts your files, unpacks the download, applies the course policy,
+   anonymizes the submissions and downloads the GitHub repositories, then prints a
+   checklist.
+2. **Rubric**: AI Grader drafts the rubric and grading specification and writes a
+   review package without student data. Have it checked (for example by Claude), put
+   the ZIP the reviewer returns in the project folder, and approve with `--approve`.
+3. **Grade** grades every student and writes two files in `projects\PROJECT_ID\results\`:
+   `PROJECT_ID_grades_summary.csv` (name, username, grade, comment: what goes into
+   Brightspace) and `PROJECT_ID_grades_detailed.csv` (every task's score and comment,
+   the AI grade and a Check column). The AI grade stands unless you change it: type
+   **Your Grade** (and a **Reason**, such as "Late submission") or rewrite the
+   **Comment** in the detailed file and run `continue` again.
+
+`--out-of 100` reports grades out of 100 for a rubric worth another total. A course's
+standing grading policy (`projects\_policies\COURSE.md`) is applied to every project
+of that course. See Section 9a of [USER_MANUAL.md](USER_MANUAL.md).
 
 ## Human-Supervised Grading Workflow
 

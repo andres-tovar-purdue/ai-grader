@@ -1,11 +1,18 @@
 """
 status: where a grading project stands and the next step, in plain words.
 
+Three stages: Set up (sort the files, unpack the Brightspace download,
+anonymize the submissions and download the GitHub repositories), Rubric
+(AI draft, reviewer's corrections, the instructor's approval) and Grade
+(grade, then write results\\NAME_grades_summary.csv and
+results\\NAME_grades_detailed.csv; the instructor's edits in the detailed
+file are applied on the next continue).
+
 Read-only and local: no model calls, nothing written. Safe to paste into a
 chat: it prints counts, versions and file names that AI Grader creates, never
 student names, usernames or submission folder names. student_map.json is
-only checked for existence; review files are read for two columns
-(student_id, total_instructor_score) and reported as counts.
+only checked for existence; the results files are compared with AI Grader's
+private record and reported as counts.
 """
 
 import csv
@@ -13,9 +20,6 @@ import json
 import re
 from pathlib import Path
 
-from ai_grader.brightspace import (
-    FEEDBACK_TEXT_FILENAME, FINAL_CSV_FILENAME, GRADES_IMPORT_FILENAME,
-)
 from ai_grader.project_initialization import PROJECT_SUBFOLDERS
 from ai_grader.source_extraction import DOCUMENT_EXTENSIONS, SUPPORTED_PROJECT_EXTENSIONS
 from ai_grader.submission_processing import parse_brightspace_folder_name
@@ -23,13 +27,11 @@ from ai_grader.submission_processing import parse_brightspace_folder_name
 
 DONE, NEXT, TODO = "done", "next", "todo"
 
-# The 5 stages (key, title, the instructor's part).
+# The 3 stages (key, title, the instructor's part).
 STAGES = [
     ("setup", "Set up", "drop the files in the project folder"),
     ("rubric", "Rubric", "check it with Claude, approve once"),
-    ("grade", "Grade", "none"),
-    ("review", "Review grades", "enter or confirm each grade"),
-    ("finalize", "Finalize", "enter the grades in Brightspace"),
+    ("grade", "Grade", "check the summary; change any grade in the detailed file"),
 ]
 
 DRAFTS = {
@@ -238,15 +240,26 @@ def _checks_current(manifest, spec):
         for item in submissions)
 
 
+def rubric_sources(project_path):
+    """The files a grading specification is made from (relative paths)."""
+    from ai_grader.course_policy import PROJECT_POLICY
+    return [path.as_posix() for path in DRAFTS.values()] + [PROJECT_POLICY.as_posix()]
+
+
 def project_state(project_path, cwd=None):
     """
     Everything status and continue need to know about a project: the facts,
-    the 5 stages (done / next / todo with a short detail), warnings, and the
+    the 3 stages (done / next / todo with a short detail), warnings, and the
     next action, either automatic (continue does it) or the instructor's.
     Never contains student names or submission folder names.
     """
     from ai_grader.course_policy import course_policy_path, project_policy_path
     from ai_grader.project_setup import loose_instructor_files
+    from ai_grader.results import results_paths, results_state
+    from ai_grader.reviewed_intake import reviewed_packages
+    from ai_grader.workflow_records import (
+        file_sha256, read_record, settings, sources_fingerprints, submissions_fingerprint,
+    )
 
     project_path = Path(project_path).resolve()
     cwd = Path(cwd or Path.cwd()).resolve()
@@ -255,10 +268,11 @@ def project_state(project_path, cwd=None):
     name = project_path.name
     shown = quoted(windows_path(project_path, cwd))
     grader = project_path / "grader"
-    facts = {}
+    record = read_record(project_path)
+    facts = {"settings": settings(project_path)}
     warnings = []
 
-    # Stage 1: set up.
+    # Stage 1: set up (sort the files, unpack the download, anonymize).
     missing = [folder for folder in PROJECT_SUBFOLDERS if not (project_path / folder).is_dir()]
     subs = submissions_summary(project_path / "submissions")
     top_zips = [path.name for path in project_path.glob("*.zip") if path.is_file()]
@@ -277,17 +291,40 @@ def project_state(project_path, cwd=None):
                         "not read (only PDF, .md, .txt, .py and .m are): save Word documents and "
                         "notebooks as PDF if the rubric needs them.")
     policy_installed = project_policy_path(project_path).is_file()
+    has_spec = grader.is_dir() and any(grader.glob("grading_spec_v*.json"))
+    manifest = read_json(grader / "submission_manifest.json")
+    prepared = (manifest is not None and (grader / "student_map.json").is_file()
+                and (grader / "anonymized_submissions").is_dir())
+    prepared_count = (manifest or {}).get("submission_count", 0)
+    runs_path = grader / "grading_runs"
+    runs = [path for path in runs_path.iterdir() if path.is_dir()] if runs_path.is_dir() else []
+    run_path = latest(runs, RUN_PATTERN)
+    preparation = record.get("preparation") or {}
+    if prepared and preparation.get("submissions_sha256"):
+        prepared_current = preparation["submissions_sha256"] == submissions_fingerprint(project_path)
+    else:
+        prepared_current = prepared and subs["students"] == prepared_count
+    repositories = ((manifest or {}).get("repository_evidence") or {}).get(
+        "fetch_status_counts") or {}
     facts.update(submissions=subs, assignment_files=readable, datasets=datasets,
                  loose_files=loose, top_zips=top_zips, missing_folders=missing,
-                 policy=policy_installed, course_policy=course_policy_path(project_path).is_file())
-    has_spec = grader.is_dir() and any(grader.glob("grading_spec_v*.json"))
+                 policy=policy_installed, course_policy=course_policy_path(project_path).is_file(),
+                 prepared=prepared, prepared_students=prepared_count,
+                 prepared_current=prepared_current, repositories=repositories)
     setup_pending = bool(missing or loose or (top_zips and not subs["attempt_folders"])
                          or (facts["course_policy"] and not policy_installed and not has_spec))
-    setup_done = not setup_pending and subs["attempt_folders"] > 0 and readable > 0
+    files_ready = not setup_pending and subs["attempt_folders"] > 0 and readable > 0
+    # Submissions changed after grading started: see the grade stage.
+    setup_done = files_ready and prepared and (prepared_current or run_path is not None)
     setup_detail = (f"{counted(subs['students'], 'student')}, "
                     f"{counted(readable, 'assignment file')}, "
                     f"{counted(datasets, 'dataset')}"
-                    + (", course policy" if policy_installed else ""))
+                    + (", course policy" if policy_installed else "")
+                    + (", anonymized" if prepared else "")
+                    + (" (GitHub: " + ", ".join(
+                        f"{count} {status.replace('_', ' ')}"
+                        for status, count in repositories.items()) + ")"
+                       if prepared and repositories else ""))
 
     # Stage 2: rubric.
     present = [label for label, path in drafts.items() if path.is_file()]
@@ -298,83 +335,95 @@ def project_state(project_path, cwd=None):
     unresolved = [item for item in (spec or {}).get("known_ambiguities", [])
                   if item.get("status") == "unresolved"]
     reviewed = grader / "grading_spec_reviewed.json"
-    reviewed_pending = reviewed.is_file() and _mtime(reviewed) > _mtime(spec_path)
-    rubric_sources = [path for path in drafts.values() if path.is_file()]
-    if policy_installed:
-        rubric_sources.append(project_policy_path(project_path))
-    rubric_changed = bool(spec_path) and any(_mtime(path) > _mtime(spec_path) + 1
-                                             for path in rubric_sources)
+    rubric_record = record.get("rubric") or {}
+    recorded = bool(spec_path) and rubric_record.get("spec") == spec_path.name
+    if not reviewed.is_file():
+        reviewed_pending = False
+    elif recorded:
+        reviewed_pending = file_sha256(reviewed) != rubric_record.get("reviewed_sha256")
+    else:
+        reviewed_pending = _mtime(reviewed) > (_mtime(spec_path) if spec_path else 0.0)
+    reviewed_zips = [path.name for path in reviewed_packages(project_path)]
+    sources = rubric_sources(project_path)
+    if recorded and rubric_record.get("sources"):
+        rubric_changed = sources_fingerprints(project_path, sources) != rubric_record["sources"]
+    else:
+        existing = [project_path / relative for relative in sources
+                    if (project_path / relative).is_file()]
+        rubric_changed = bool(spec_path) and any(_mtime(path) > _mtime(spec_path) + 1
+                                                 for path in existing)
     packages = sorted(grader.glob("review_package_v*.zip")) if grader.is_dir() else []
     package = packages[-1] if packages else None
     facts.update(drafts=len(present), spec=spec_path.name if spec_path else None,
                  spec_status=spec_status, unresolved=len(unresolved),
-                 reviewed_spec_waiting=reviewed_pending, rubric_changed=rubric_changed,
+                 reviewed_spec_waiting=reviewed_pending, reviewed_zips=reviewed_zips,
+                 rubric_changed=rubric_changed,
                  review_package=package.name if package else None)
-    rubric_done = spec_status == "approved" and not reviewed_pending and not rubric_changed
+    rubric_done = (spec_status == "approved" and not reviewed_pending and not reviewed_zips
+                   and not rubric_changed)
     rubric_detail = (f"{spec_path.name}: {spec_status}" if spec_path
                      else f"{len(present)} of 3 drafts")
     if unresolved and spec_status != "approved":
         rubric_detail += f", {counted(len(unresolved), 'open question')}"
 
-    # Stage 3: grade.
-    manifest = read_json(grader / "submission_manifest.json")
-    prepared = (manifest is not None and (grader / "student_map.json").is_file()
-                and (grader / "anonymized_submissions").is_dir())
-    runs_path = grader / "grading_runs"
-    runs = [path for path in runs_path.iterdir() if path.is_dir()] if runs_path.is_dir() else []
-    run_path = latest(runs, RUN_PATTERN)
-    run = read_json(run_path / "grading_results.json") if run_path else None
-    prepared_count = (manifest or {}).get("submission_count", 0)
-    added_after = prepared and subs["students"] != prepared_count
+    # Stage 3: grade (grade, write the results, apply your edits).
+    added_after = prepared and not prepared_current
     checks_current = prepared and _checks_current(manifest, spec if rubric_done else None)
+    run = read_json(run_path / "grading_results.json") if run_path else None
     results = (run or {}).get("results", [])
     invalid = sum(1 for item in results
                   if item.get("validation_status") == "invalid_model_response")
     stale_run = bool(run) and rubric_done and run.get("grading_spec") not in (None, spec_path.name)
     reviews = list(run_path.glob("instructor_review_v*.csv")) if run_path else []
     review_path = latest(reviews, REVIEW_PATTERN)
-    facts.update(prepared=prepared, prepared_students=prepared_count, checks_current=checks_current,
-                 run=run_path.name if run_path else None, model=(run or {}).get("model"),
-                 graded=len(results), not_scored=invalid, stale_run=stale_run,
-                 review_file=review_path.name if review_path else None)
-    if added_after:
-        warnings.append(
-            f"submissions\\ now has {counted(subs['students'], 'student')}, but "
-            f"{prepared_count} {verb(prepared_count, 'was', 'were')} anonymized."
-            + (" continue prepares them again before grading." if not run_path else
-               " Grading has started: to include the change, set the runs aside with "
-               f"python -m ai_grader archive-grading {shown} (ask the instructor), then continue."))
-    grade_done = (rubric_done and prepared and not added_after and bool(run) and not invalid
-                  and not stale_run and review_path is not None)
-    grade_detail = (f"{run_path.name}: {counted(len(results), 'student')}, model "
-                    f"{(run or {}).get('model', 'unknown')}"
-                    + (f", {invalid} not scored" if invalid else "")
-                    + ("" if review_path else ", review sheet not written yet")
-                    if run_path and run is not None else
-                    (f"{counted(prepared_count, 'student')} anonymized" if prepared else ""))
-
-    # Stage 4: review grades.
-    counts = review_counts(review_path) if review_path else None
-    if review_path and counts is None:
-        warnings.append(f"{review_path.name} can't be read. Save it in Excel with "
-                        "File > Save As > CSV UTF-8.")
-    total, filled = counts or (0, 0)
-    review_done = grade_done and counts is not None and total > 0 and filled == total
-    review_detail = (f"{review_path.name}: {filled} of {total} grades entered"
-                     if counts else (f"{review_path.name}: can't be read" if review_path else ""))
-
-    # Stage 5: finalize.
     finals_path = grader / "finalizations" / run_path.name if run_path else None
     finals = ([path for path in finals_path.iterdir() if path.is_dir()]
               if finals_path and finals_path.is_dir() else [])
     final_path = latest(finals, FINALIZATION_PATTERN)
-    final_csv = final_path / FINAL_CSV_FILENAME if final_path else None
-    final_stale = bool(final_csv and review_path and final_csv.is_file()
-                       and _mtime(review_path) > _mtime(final_csv))
-    finalize_done = review_done and final_path is not None and not final_stale
-    facts.update(finalization=final_path.name if final_path else None, final_stale=final_stale)
-    finalize_detail = (final_path.name + (" (review sheet changed since)" if final_stale else "")
-                       if final_path else "")
+    outcome = results_state(project_path)
+    out_of = facts["settings"].get("out_of")
+    results_current = (outcome["written"] and final_path is not None
+                       and outcome["finalization"]
+                       == f"finalizations/{run_path.name}/{final_path.name}"
+                       and outcome["out_of"] == out_of)
+    edits = len(outcome["edits"])
+    facts.update(checks_current=checks_current,
+                 run=run_path.name if run_path else None, model=(run or {}).get("model"),
+                 graded=len(results), not_scored=invalid, stale_run=stale_run,
+                 review_file=review_path.name if review_path else None,
+                 finalization=final_path.name if final_path else None,
+                 results_written=outcome["written"], results_current=results_current,
+                 edits=edits, summary_edited=outcome["summary_edited"],
+                 results_problems=len(outcome["problems"]), flagged=outcome["flagged"])
+    if added_after:
+        warnings.append(
+            "submissions\\ changed after the submissions were anonymized"
+            + (" (continue prepares them again)." if not run_path else
+               ". Grading has started: to include the change, set the runs aside with "
+               f"python -m ai_grader archive-grading {shown} (ask the instructor), then continue."))
+    warnings += outcome["problems"]
+    if outcome["summary_edited"]:
+        summary_path, detailed_path = results_paths(project_path)
+        warnings.append(
+            f"{summary_path.name} was changed by hand. AI Grader writes it from the detailed "
+            f"file and won't overwrite your change: delete {summary_path.name} and make the "
+            f"change in {detailed_path.name} (Your Grade, Reason or Comment).")
+    grade_done = (rubric_done and prepared and not added_after and bool(run) and not invalid
+                  and not stale_run and results_current and not edits
+                  and not outcome["problems"] and not outcome["summary_edited"])
+    if run_path and run is not None:
+        grade_detail = (f"{run_path.name}: {counted(len(results), 'student')} graded, model "
+                        f"{(run or {}).get('model', 'unknown')}"
+                        + (f", {invalid} not scored" if invalid else ""))
+        if outcome["written"]:
+            grade_detail += (", results written"
+                             + (f", {counted(outcome['flagged'], 'student')} to check"
+                                if outcome["flagged"] else "")
+                             + (f", {counted(edits, 'change')} of yours to apply" if edits else ""))
+    else:
+        grade_detail = ""
+    if out_of:
+        grade_detail += (", " if grade_detail else "") + f"grades out of {out_of:g}"
 
     # The next action.
     def you(text, command=None):
@@ -384,17 +433,19 @@ def project_state(project_path, cwd=None):
         return {"who": "continue", "key": key, "text": text,
                 "command": f"python -m ai_grader continue {quoted(name)}"}
 
-    if not setup_done:
+    continue_command = f"python -m ai_grader continue {quoted(name)}"
+    if not files_ready:
         if setup_pending:
             action = auto("setup", "Sort the files you added into the project folders.")
         elif not subs["attempt_folders"]:
             action = you(f"Put the Brightspace download ZIP in {shown} (top level, not in a "
-                         "subfolder), then run continue.",
-                         f"python -m ai_grader continue {quoted(name)}")
+                         "subfolder), then run continue.", continue_command)
         else:
             action = you(f"Put the assignment PDF (and any datasets and your solution) in "
-                         f"{shown}, then run continue.",
-                         f"python -m ai_grader continue {quoted(name)}")
+                         f"{shown}, then run continue.", continue_command)
+    elif not setup_done:
+        action = auto("prepare", "Anonymize the submissions and download the GitHub "
+                                 "repositories (no AI request).")
     elif not rubric_done:
         if not present:
             action = auto("draft", "Draft the rubric and the grading specification "
@@ -403,7 +454,7 @@ def project_state(project_path, cwd=None):
             action = you(f"Only {len(present)} of the 3 rubric drafts exist. Remove the "
                          "incomplete drafts (ask the instructor) and run continue to draft "
                          "them again.")
-        elif reviewed_pending:
+        elif reviewed_zips or reviewed_pending:
             action = auto("install_reviewed", "Check and install the reviewed grading "
                                               "specification (no AI request).")
         elif not spec_path or rubric_changed:
@@ -413,37 +464,47 @@ def project_state(project_path, cwd=None):
             package_text = (f"grader\\{package.name}" if package
                             else "the review package")
             action = you(
-                f"Check the rubric: upload {package_text} (no student data) to Claude and "
-                "save any corrected files it returns as it says. When you are satisfied, "
-                "approve it:" + (f" ({counted(len(unresolved), 'open question')} to settle "
-                                 "first)" if unresolved else ""),
+                f"Check the rubric: upload {package_text} (no student data) to Claude, put the "
+                f"ZIP it returns in {shown} and approve it (this also grades):"
+                + (f" ({counted(len(unresolved), 'open question')} to settle "
+                   "first)" if unresolved else ""),
                 f"python -m ai_grader continue {quoted(name)} --approve")
     elif subs["unrecognized_folders"]:
         action = you("Rename the submission folders listed under Needs attention, then "
-                     "run continue.", f"python -m ai_grader continue {quoted(name)}")
+                     "run continue.", continue_command)
     elif added_after and run_path:
-        action = you("A student was added after grading started; see Needs attention.")
+        action = you("Submissions changed after grading started; see Needs attention.")
+    elif outcome["problems"] or outcome["summary_edited"]:
+        action = you("Fix the results files as described under Needs attention, then run "
+                     "continue.", continue_command)
     elif not grade_done:
-        action = auto("grade", "Anonymize the submissions, grade them (one AI request per "
-                               "student, failed ones retried once) and write your review "
-                               "sheet.")
-    elif not review_done:
-        review_shown = quoted(windows_path(review_path, cwd))
-        action = you(f"Open {review_shown} and enter your grade in total_instructor_score "
-                     "for every student (copy the AI grade where you agree; put a late "
-                     "penalty in the grade and 'Late submission' in adjustment_reason). Check "
-                     "deductions and final_comment, save as CSV UTF-8, then run continue.",
-                     f"python -m ai_grader continue {quoted(name)}")
-    elif not finalize_done:
-        action = auto("finalize", "Write the final grades, comments and Brightspace files.")
+        if not run or stale_run:
+            text = ("Grade the submissions (one AI request per student, failed ones retried "
+                    "once) and write the summary and detailed results files.")
+        elif invalid:
+            text = (f"Ask again for the {invalid} student(s) not scored, then write the "
+                    "summary and detailed results files.")
+        elif not review_path:
+            text = ("Write the short comments (one small AI request) and the summary and "
+                    "detailed results files.")
+        elif outcome["written"] and edits:
+            text = (f"Apply your {counted(edits, 'change')} from the detailed file and "
+                    "rewrite both results files (no AI request).")
+        else:
+            text = "Write the summary and detailed results files (no AI request)."
+        action = auto("grade", text)
     else:
-        final_shown = windows_path(final_path, cwd)
-        action = you(f"Enter the grades in Brightspace from {final_shown}\\"
-                     f"{FINAL_CSV_FILENAME} (Grade and Comment columns) and publish when you "
-                     "are ready. AI Grader never uploads or releases grades.")
+        summary_path, detailed_path = results_paths(project_path)
+        action = you(
+            f"Check {quoted(windows_path(summary_path, cwd))} and enter the grades in "
+            "Brightspace (AI Grader never uploads or releases grades)."
+            + (f" {counted(outcome['flagged'], 'student')} flagged for a check (Check column "
+               "of the detailed file)." if outcome["flagged"] else "")
+            + f" To change a grade or comment, edit Your Grade, Reason or Comment in "
+              f"{detailed_path.name} and run continue.")
 
-    done = [setup_done, rubric_done, grade_done, review_done, finalize_done]
-    details = [setup_detail, rubric_detail, grade_detail, review_detail, finalize_detail]
+    done = [setup_done, rubric_done, grade_done]
+    details = [setup_detail, rubric_detail, grade_detail]
     stages, current = [], None
     for (key, title, role), is_done, detail in zip(STAGES, done, details):
         if is_done:
