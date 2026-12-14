@@ -10,7 +10,7 @@ from ai_grader.repo_evidence import (
 )
 from ai_grader.spec_validation import latest_spec_path, validate_grading_spec
 from ai_grader.submission_processing import (
-    anonymize_relative_path, identity_attempt_folders, process_submissions,
+    anonymize_relative_path, classmates_for, identity_attempt_folders, process_submissions,
     student_entries, validate_anonymized_manifest,
 )
 
@@ -75,10 +75,12 @@ def comparable_filename(name):
     return COPY_SUFFIX.sub("", name).lower()
 
 
-def original_filename_checks(entries, username, full_name, spec, owners=()):
+def original_filename_checks(entries, username, full_name, spec, owners=(), classmates=()):
     """
     Check original names of a student's merged files (see merge_attempt_files).
-    owners are the repository owners redacted from the artifact names.
+    owners are the repository owners redacted from the artifact names, and
+    classmates the other students' (username, full_name, mentioned) triples
+    (classmates_for), so the artifact paths match the prepared ones.
     Capitalization and copy numbers such as " (1)" are ignored.
     """
     checks = []
@@ -91,7 +93,7 @@ def original_filename_checks(entries, username, full_name, spec, owners=()):
                    for pattern in patterns):
                 exact_paths.append(anonymize_relative_path(
                     entry["relative_path"], index, username, full_name,
-                    owners).as_posix())
+                    owners, classmates).as_posix())
         checks.append({"deliverable_id": deliverable["deliverable_id"],
                        "status": ("exact_match" if exact_paths else "no_exact_match")
                                  if patterns else "not_checked",
@@ -146,7 +148,8 @@ def refresh_submission_checks(project_path):
                     )
             old["deliverable_checks"] = original_filename_checks(
                 entries, identity["username"], identity["full_name"], spec,
-                identity["redacted_repository_owners"])
+                identity["redacted_repository_owners"],
+                classmates_for(private_map, old["student_id"]))
     validate_anonymized_manifest(manifest, private_map)
     repository_map_path = grader / REPOSITORY_MAP_FILENAME
     if repository_map_path.is_file():

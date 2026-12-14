@@ -46,9 +46,11 @@ from ai_grader.submission_processing import (
     anonymize_folder,
     anonymize_relative_path,
     classify_file,
+    classmates_for,
     content_key,
     decode_text,
     identity_variants,
+    path_words,
     read_text_file,
     redact_identity,
 )
@@ -516,15 +518,19 @@ def redact(text, identity, owner):
     # Owner first: an owner such as "avery-gh" contains a name part, which
     # identity redaction would otherwise rewrite before the owner is found.
     text = owner_pattern(owner).sub("<repo_owner>", text)
-    return redact_identity(text, identity["username"], identity["full_name"])
+    # Other students' names too (a team repository's README lists them).
+    return redact_identity(text, identity["username"], identity["full_name"],
+                           identity.get("classmates", ()))
 
 
 def redact_path(relative, identity, owner):
-    """Redact a path the way submission filenames are: names become "student"."""
+    """
+    Redact a path the way submission filenames are: names become "student",
+    other students' "classmate".
+    """
     parts = []
     for part in Path(relative).parts:
-        part = redact(part, identity, owner).replace("<repo_owner>", "owner")
-        parts.append(part.replace("<username>", "student").replace("<student_name>", "student"))
+        parts.append(path_words(redact(part, identity, owner)))
     return Path(*parts)
 
 
@@ -674,6 +680,7 @@ def copy_tracked_files(clone_path, tracked, env_folders, identity, owner,
         relative = anonymize_relative_path(
             Path(folder_name) / redact_path(path, identity, owner), next_index,
             identity["username"], identity["full_name"],
+            classmates=identity.get("classmates", ()),
         )
         next_index += 1
         record = copy_repository_file(source, relative, identity, owner, destination_root)
@@ -707,6 +714,7 @@ def copy_tracked_files(clone_path, tracked, env_folders, identity, owner,
                 relative = anonymize_relative_path(
                     folder / redact_path(member, identity, owner), next_index,
                     identity["username"], identity["full_name"],
+                    classmates=identity.get("classmates", ()),
                 )
                 next_index += 1
                 member_record = copy_repository_file(
@@ -722,7 +730,8 @@ def copy_tracked_files(clone_path, tracked, env_folders, identity, owner,
             "method": "zip_local_v1",
             "status": status,
             "contents_folder": anonymize_folder(
-                folder, identity["username"], identity["full_name"]).as_posix(),
+                folder, identity["username"], identity["full_name"],
+                classmates=identity.get("classmates", ())).as_posix(),
             "files_added": added,
             "identical_to_artifacts": identical,
             "skipped_members": problems,
@@ -1070,8 +1079,16 @@ def attach_repository_evidence(project_path, submissions, student_map,
             record = by_student[student_id]
             private = []
             linked = [repo for _, repo in record["repositories"]]
+            # The student's identity plus the other students', whose names
+            # are redacted from the repository files as from the submission.
+            # Classmates not named in the submission files are looked for in
+            # each repository file (None: decided per text).
+            identity = {**student_map[student_id], "classmates": [
+                (username, full_name, True if mentioned else None)
+                for username, full_name, mentioned in classmates_for(student_map, student_id)
+            ]}
             statuses.extend(add_repository_evidence(
-                submission, student_map[student_id], record,
+                submission, identity, record,
                 project_patterns(project_path, linked),
                 Path(anonymized_root) / student_id, Path(current_root) / student_id,
                 work_path, private,

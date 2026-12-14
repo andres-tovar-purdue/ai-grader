@@ -56,7 +56,8 @@ DEDUCTION_COLUMNS = ["deductions", "adjustment_reason"]
 REQUIRED_REVIEW_COLUMNS = {"student_id", "total_agent_score", "total_instructor_score"}
 COMMENT_BATCH = 10
 COMMENT_MAX_WORDS = 60
-FORBIDDEN_COMMENT_TERMS = ("student_", "<student_name>", "rubric id")
+FORBIDDEN_COMMENT_TERMS = ("student_", "<student_name>", "<classmate_name>",
+                           "<classmate_username>", "rubric id")
 
 
 def _number(value):

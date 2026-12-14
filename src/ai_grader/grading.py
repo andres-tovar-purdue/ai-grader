@@ -446,7 +446,9 @@ def build_student_input(spec, submission, student_root, instructions):
         "roles require instructor review without a missing-file deduction.",
         "ORIGINAL FILENAME COMPLIANCE (checked locally before anonymization):\n"
         + json.dumps(submission.get("deliverable_checks", {"status": "not_available"}), indent=2),
-        "Anonymized names and <username> placeholders are tool transformations. "
+        "Anonymized names and <username> placeholders are tool transformations; "
+        "<classmate_name> and <classmate_username> stand for other students in the "
+        "class, such as teammates named in a team report. "
         "Never infer filename errors from them or from redacted save commands. "
         "Use only the original filename compliance checks. no_exact_match means "
         "the exact required original filename was not found; it does not prove "
