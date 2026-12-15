@@ -183,9 +183,53 @@ def identity_variants(value):
     }, key=len, reverse=True)
 
 
-PLACEHOLDERS = ("<student_name>", "<username>", "<repo_owner>")
+PLACEHOLDERS = ("<student_name>", "<username>", "<repo_owner>",
+                "<classmate_name>", "<classmate_username>")
 # A letter in any script; digits, underscores, spaces and punctuation are not.
 LETTER = r"[^\W\d_]"
+
+
+def mentions_identity(text, username, full_name):
+    """
+    True when text holds the full name in any form or the username, ignoring
+    case, or every part of a name of two or more parts as a whole word
+    ("Nolan, Ben" in a team list).
+    """
+    folded = text.casefold()
+    if any(value.casefold() in folded
+           for value in identity_variants(full_name) + identity_variants(username)):
+        return True
+    parts = name_parts(full_name)
+    # The plain substring test first: in a large class most names are absent.
+    return (len(parts) >= 2 and all(part.casefold() in folded for part in parts)
+            and all(re.search(f"(?<!{LETTER}){re.escape(part)}(?!{LETTER})", text,
+                              re.IGNORECASE) for part in parts))
+
+
+def classmates_with_mentions(classmates, texts):
+    """
+    The other students of a download as (username, full_name, mentioned)
+    triples: mentioned when any of texts (a student's files, before
+    redaction) holds that classmate's full name in any form or username, as
+    in a team report listing its members. A mentioned classmate's first name
+    and surname on their own are redacted from all of the student's files;
+    for the others only full names and usernames are, so a classmate's
+    surname that is also an ordinary word stays in everyone else's text.
+    """
+    joined = "\n".join(texts)
+    return [(username, full_name, mentions_identity(joined, username, full_name))
+            for username, full_name in classmates]
+
+
+def classmates_for(student_map, student_id):
+    """
+    Redaction triples (see classmates_with_mentions) for one student, from
+    the private student map: every other student in it, with the classmates
+    preparation found in this student's files marked as mentioned.
+    """
+    mentioned = set(student_map[student_id].get("classmates_mentioned", ()))
+    return [(other["username"], other["full_name"], other["username"] in mentioned)
+            for other_id, other in sorted(student_map.items()) if other_id != student_id]
 
 
 def name_parts(full_name):
@@ -229,49 +273,99 @@ def name_handles(full_name):
     return sorted(handles, key=lambda handle: (-len(handle), handle))
 
 
-def redact_name_parts(text, full_name):
+def _replace_tokens(text, entries, whole_words):
+    """
+    Replace every token of entries, (token, placeholder) pairs, in one pass,
+    ignoring case, longest token first so a longer form wins over one it
+    contains. A later entry wins over an earlier one with the same token.
+    Placeholders already in the text are kept. With whole_words, a letter on
+    either side means no match.
+    """
+    # Only tokens present in the text go into the pattern: in a large class
+    # most classmates' names are in no given file, and a plain substring test
+    # is much faster than a pattern with hundreds of alternatives.
+    folded, lowered = text.casefold(), text.lower()
+    entries = [(token, placeholder) for token, placeholder in entries
+               if token and (token.casefold() in folded or token.lower() in lowered)]
+    lookup = {}
+    for token, placeholder in entries:
+        lookup[token.casefold()] = placeholder
+    if not lookup:
+        return text
+    tokens = sorted({token for token, _ in entries},
+                    key=lambda token: (-len(token), token))
+    alternatives = "|".join(re.escape(token) for token in tokens)
+    if whole_words:
+        alternatives = f"(?<!{LETTER})(?:{alternatives})(?!{LETTER})"
+    pattern = re.compile(
+        "(" + "|".join(re.escape(item) for item in PLACEHOLDERS) + ")|" + alternatives,
+        re.IGNORECASE,
+    )
+    default = entries[-1][1]
+    return pattern.sub(
+        lambda match: match.group(1) or lookup.get(match.group(0).casefold(), default),
+        text,
+    )
+
+
+def redact_name_parts(text, full_name, classmates=()):
     """
     Replace each name part, and each handle built from them (name_handles),
     as a whole token, ignoring case: a letter on either side means no match,
     so "Chen" leaves "kitchen" alone, while "chen_prj1.ipynb", "Chen," and
     "chenj_beam.py" are redacted. Placeholders already in the text are kept
     as they are.
+
+    classmates: (username, full_name, mentioned) triples for the other
+    students (classmates_with_mentions). The parts and handles of a
+    mentioned classmate become <classmate_name>; the student's own win where
+    both share one. mentioned is True or False when decided for all of a
+    student's files, or None to decide from this text (mentions_identity).
     """
 
-    parts = name_parts(full_name)
-    if not parts:
-        return text
-    # Longest first, so a handle wins over a part it starts with.
-    tokens = sorted(set(parts) | set(name_handles(full_name)),
-                    key=lambda token: (-len(token), token))
-    pattern = re.compile(
-        "(" + "|".join(re.escape(item) for item in PLACEHOLDERS) + ")"
-        + f"|(?<!{LETTER})(?:" + "|".join(re.escape(token) for token in tokens)
-        + f")(?!{LETTER})",
-        re.IGNORECASE,
-    )
-    return pattern.sub(
-        lambda match: match.group(1) or "<student_name>",
-        text,
-    )
+    entries = []
+    for other_username, other_name, mentioned in classmates:
+        if mentioned is None:
+            mentioned = mentions_identity(text, other_username, other_name)
+        if mentioned:
+            entries += [(token, "<classmate_name>")
+                        for token in name_parts(other_name) + name_handles(other_name)]
+    if name_parts(full_name):
+        entries += [(token, "<student_name>")
+                    for token in name_parts(full_name) + name_handles(full_name)]
+    return _replace_tokens(text, entries, whole_words=True)
 
 
-def redact_identity(text, username, full_name):
-    """Replace known identity strings in agent-facing text."""
-    replacements = (
-        (identity_variants(full_name), "<student_name>"),
-        (identity_variants(username), "<username>"),
-    )
-    for variants, placeholder in replacements:
-        for value in variants:
-            text = re.sub(
-                re.escape(value),
-                placeholder,
-                text,
-                flags=re.IGNORECASE,
-            )
+def redact_identity(text, username, full_name, classmates=()):
+    """
+    Replace known identity strings in agent-facing text: the student's full
+    name in any form becomes <student_name> and the username <username>;
+    with classmates, (username, full_name, mentioned) triples for the other
+    students in the download, their full names become <classmate_name> and
+    usernames <classmate_username> (mentioned: see redact_name_parts). All
+    in one pass, longest form first, so one name inside another (a classmate
+    "Joann Lee", a student "Ann Lee") is not cut in two; the student's own
+    forms win where they coincide.
+    """
+    entries = []
+    for other_username, other_name, _ in classmates:
+        entries += [(value, "<classmate_username>")
+                    for value in identity_variants(other_username)]
+        entries += [(value, "<classmate_name>") for value in identity_variants(other_name)]
+    entries += [(value, "<username>") for value in identity_variants(username)]
+    entries += [(value, "<student_name>") for value in identity_variants(full_name)]
+    # Undecided mentions (None) are looked for in the original text, so a
+    # classmate named in it also loses a first name or surname written on its
+    # own elsewhere in it.
+    mentioned_here = [
+        (other_username, other_name,
+         mentions_identity(text, other_username, other_name) if mentioned is None
+         else mentioned)
+        for other_username, other_name, mentioned in classmates
+    ]
+    text = _replace_tokens(text, entries, whole_words=False)
     # A first name or surname on its own, e.g. "<surname>_prj1_2.ipynb".
-    return redact_name_parts(text, full_name)
+    return redact_name_parts(text, full_name, mentioned_here)
 
 
 def redact_owners(text, owners):
@@ -284,24 +378,45 @@ def redact_owners(text, owners):
     return text
 
 
-def anonymize_folder(relative_path, username, full_name, owners=()):
-    """Redact each part of a relative path: names become "student", owners "owner"."""
+PATH_PLACEHOLDER_WORDS = (
+    ("<classmate_username>", "classmate"),
+    ("<classmate_name>", "classmate"),
+    ("<username>", "student"),
+    ("<student_name>", "student"),
+    ("<repo_owner>", "owner"),
+)
+
+
+def path_words(text):
+    """Placeholders as plain words for file and folder names."""
+    for placeholder, word in PATH_PLACEHOLDER_WORDS:
+        text = text.replace(placeholder, word)
+    return text
+
+
+def anonymize_folder(relative_path, username, full_name, owners=(), classmates=()):
+    """
+    Redact each part of a relative path: the student's names become
+    "student", other students' (classmates, see redact_identity) "classmate",
+    owners "owner".
+    """
     parts = []
     for part in Path(relative_path).parts:
-        safe_part = redact_identity(redact_owners(part, owners), username, full_name)
-        safe_part = safe_part.replace("<username>", "student")
-        safe_part = safe_part.replace("<student_name>", "student")
-        safe_part = safe_part.replace("<repo_owner>", "owner")
-        parts.append(safe_part)
+        safe_part = redact_identity(redact_owners(part, owners), username, full_name,
+                                    classmates)
+        parts.append(path_words(safe_part))
     return Path(*parts)
 
 
-def anonymize_relative_path(relative_path, index, username, full_name, owners=()):
+def anonymize_relative_path(relative_path, index, username, full_name, owners=(),
+                            classmates=()):
     """
     Create a deterministic, identity-free relative artifact path. The
-    student's GitHub repository owners, if given, become "owner".
+    student's GitHub repository owners, if given, become "owner"; other
+    students' names (classmates), "classmate".
     """
-    parts = list(anonymize_folder(relative_path, username, full_name, owners).parts)
+    parts = list(anonymize_folder(relative_path, username, full_name, owners,
+                                  classmates).parts)
     parts[-1] = f"artifact_{index:03d}_{parts[-1]}"
     return Path(*parts)
 
@@ -510,16 +625,20 @@ def inventory_submission_files(
     full_name,
     destination_folder=None,
     linked_owners=(),
+    classmates=(),
 ):
     """
     Inventory a student's merged submission files (see merge_attempt_files).
 
     File names, text files and the text of PDFs are redacted: identity, plus
     the owners of the student's GitHub links, from index.html (linked_owners)
-    and from the student's PDF and notebook text. Returns (files, links,
-    owners): links holds the GitHub repositories and profile owners found in
-    those documents, and owners every owner redacted; both stay in the
-    private student map.
+    and from the student's PDF and notebook text, plus the names and
+    usernames of the other students in the download (classmates, as
+    (username, full_name) pairs), such as teammates listed in a team report.
+    Returns (files, links, owners, mentioned): links holds the GitHub
+    repositories and profile owners found in those documents, owners every
+    owner redacted, and mentioned the usernames of the classmates named in
+    the files; all stay in the private student map.
     """
 
     from ai_grader.repo_evidence import find_github_links
@@ -540,14 +659,24 @@ def inventory_submission_files(
     owners = sorted({owner for owner, _ in repositories} | set(profiles)
                     | set(linked_owners), key=str.casefold)
 
+    # Classmates named anywhere in the files, before redaction: their first
+    # names and surnames on their own are redacted from every file too.
+    classmates = classmates_with_mentions(
+        classmates,
+        list(raw_text.values())
+        + [extraction["text"] for extraction in pdf_text.values()]
+        + [entry["relative_path"].as_posix() for entry in entries],
+    )
+    mentioned = sorted(other for other, _, named in classmates if named)
+
     def redact(text):
         # Owners first, as for repository evidence.
-        return redact_identity(redact_owners(text, owners), username, full_name)
+        return redact_identity(redact_owners(text, owners), username, full_name, classmates)
 
     files = []
     artifact_paths = [
         anonymize_relative_path(entry["relative_path"], index, username,
-                                full_name, owners)
+                                full_name, owners, classmates)
         for index, entry in enumerate(entries, start=1)
     ]
     artifact_by_original = {
@@ -574,7 +703,7 @@ def inventory_submission_files(
                 "status": archive["status"],
                 "contents_folder": anonymize_folder(
                     contents_folder(entry["relative_path"]), username,
-                    full_name, owners).as_posix(),
+                    full_name, owners, classmates).as_posix(),
                 "files_added": archive["files_added"],
                 "identical_to_artifacts": [
                     artifact_by_original[original] for original in archive["identical_to"]
@@ -629,7 +758,7 @@ def inventory_submission_files(
         "repositories": [[owner, repo] for owner, repo in repositories],
         "profiles": list(profiles),
     }
-    return files, links, owners
+    return files, links, owners, mentioned
 
 
 def process_submissions(project_path, anonymized_root=None):
@@ -722,6 +851,9 @@ def process_submissions(project_path, anonymized_root=None):
         },
     )
     index_links = index_links or {}
+    # Every student's name, redacted from every other student's files too
+    # (group projects: team reports list all members).
+    names = {username: attempts[-1]["full_name"] for username, attempts in grouped.items()}
 
     for username in sorted(grouped):
         student_id = student_ids[username]
@@ -738,13 +870,14 @@ def process_submissions(project_path, anonymized_root=None):
         record = index_links.get(student_id) or {}
         with student_entries(attempt["folder"] for attempt in attempts) as entries:
             files_replaced = sum(1 for entry in entries if entry["replaced_attempts"])
-            files, document_links, redacted_owners = inventory_submission_files(
+            files, document_links, redacted_owners, mentioned = inventory_submission_files(
                 entries,
                 username,
                 newest_attempt["full_name"],
                 destination_folder,
                 [owner for owner, _ in record.get("repositories", [])]
                 + list(record.get("profiles", [])),
+                [(other, names[other]) for other in sorted(names) if other != username],
             )
 
         review_flags = []
@@ -820,12 +953,61 @@ def process_submissions(project_path, anonymized_root=None):
             # Owners redacted from the student's file names and text.
             "redacted_repository_owners": redacted_owners,
         }
+        if mentioned:
+            # Classmates named in the files (usernames): their first names and
+            # surnames on their own were redacted as well (classmates_for).
+            # Absent when there are none, so maps of individual projects stay
+            # as earlier versions wrote them.
+            student_map[student_id]["classmates_mentioned"] = mentioned
 
     return (
         submissions,
         student_map,
         unparsed_folders,
     )
+
+
+def leak_locations(manifest, student_map, limit=5):
+    """
+    Where identity-bearing values are in the manifest, described without the
+    values: "Student_002's full name in Student_001, artifact_001_report.md".
+    A file name that holds the value is not shown. Up to limit places.
+    """
+    kinds = []
+    for student_id, student in sorted(student_map.items()):
+        folders = [student["newest_source_folder"]] + [
+            attempt["source_folder"] for attempt in student["attempts"]]
+        for kind, values in (("Brightspace folder name", folders),
+                             ("full name", identity_variants(student["full_name"])),
+                             ("username", identity_variants(student["username"]))):
+            values = [value.casefold() for value in values if value]
+            kinds.append((student_id, kind, values))
+
+    def found(blob):
+        blob = json.dumps(blob, ensure_ascii=False).casefold()
+        return [(student_id, kind) for student_id, kind, values in kinds
+                if any(value in blob for value in values)]
+
+    places = []
+    for submission in manifest.get("submissions", []):
+        owner = submission.get("student_id", "a student")
+        for file_info in submission.get("files", []):
+            for student_id, kind in found(file_info):
+                whose = "own" if student_id == owner else f"{student_id}'s"
+                path = file_info.get("path", "")
+                shown = ("a file name" if found({"path": path}) else path.rsplit("/", 1)[-1])
+                places.append(f"{whose} {kind} in {owner}, {shown}")
+        rest = {key: value for key, value in submission.items() if key != "files"}
+        for student_id, kind in found(rest):
+            whose = "own" if student_id == owner else f"{student_id}'s"
+            places.append(f"{whose} {kind} in {owner}'s record")
+    rest = {key: value for key, value in manifest.items() if key != "submissions"}
+    for student_id, kind in found(rest):
+        places.append(f"{student_id}'s {kind} in the manifest summary")
+    unique = list(dict.fromkeys(places))
+    if len(unique) > limit:
+        unique = unique[:limit] + [f"{len(unique) - limit} more"]
+    return unique
 
 
 def validate_anonymized_manifest(manifest, student_map):
@@ -848,8 +1030,11 @@ def validate_anonymized_manifest(manifest, student_map):
         if value and value.casefold() in serialized
     ]
     if leaked:
+        places = leak_locations(manifest, student_map)
         raise RuntimeError(
-            "Anonymized submission manifest contains identity-bearing data."
+            "Anonymized submission manifest contains identity-bearing data"
+            + (": " + "; ".join(places) + "." if places else ".")
+            + " Nothing was written; the message names no one."
         )
 
     return True
@@ -1023,6 +1208,7 @@ def write_submission_manifest(project_path):
                     submission["deliverable_checks"] = original_filename_checks(
                         entries, identity["username"], identity["full_name"], spec,
                         identity["redacted_repository_owners"],
+                        classmates_for(student_map, submission["student_id"]),
                     )
 
         from ai_grader.repo_evidence import (

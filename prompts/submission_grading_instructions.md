@@ -70,9 +70,11 @@ Do not label a naming error as an axis-label error to deduct it twice.
 
 Original filename compliance facts were checked locally. Anonymized artifact names,
 `artifact_###_` prefixes, `student` prefixes, and `<username>` strings in redacted
-source code do not establish a student naming error. `exact_match` prohibits a
-filename deduction; `no_exact_match` establishes only that the required original
-name was not found, not that the content is absent. Require review if the supplied
+source code do not establish a student naming error. `<classmate_name>`,
+`<classmate_username>` and `classmate` in file names stand for other students in the
+class, such as teammates listed in a team report; they are not errors either.
+`exact_match` prohibits a filename deduction; `no_exact_match` establishes only
+that the required original name was not found, not that the content is absent. Require review if the supplied
 checks are unavailable. Do not penalize a readable plot solely for its tool-renamed
 filename. Inspect notebook saved outputs before declaring an output missing.
 

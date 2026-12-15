@@ -149,8 +149,13 @@ merged: every file from every attempt is kept, and the newest attempt's copy win
 when a file appears more than once. Known usernames and student names are
 redacted from text and filenames, including a first name or surname on its own
 and handles built from them such as "jchen" or "chenj" (matched as whole words,
-so "Chen" is not redacted inside "kitchen"). Image pixels are not redacted and may still
-require instructor review if visible identity is suspected.
+so "Chen" is not redacted inside "kitchen"). Other students in the same download are
+redacted too, as `<classmate_name>` and `<classmate_username>`, so a team report that
+lists its members can be prepared; a classmate's first name or surname on its own is
+redacted only from the files of students who name that classmate. If a name is still
+found, preparation stops and says where (student number and file), naming no one.
+Image pixels are not redacted and may still require instructor review if visible
+identity is suspected.
 
 PDF reports are read locally: their text (not figures or images) is extracted with
 pypdf, redacted like other text, capped at 50,000 characters, and given to the

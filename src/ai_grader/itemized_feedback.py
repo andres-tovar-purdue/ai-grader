@@ -45,6 +45,7 @@ LABEL_BATCH = 10
 # point, rounded to the nearest step (ties up), never shown as 0.
 DISPLAY_STEP = 0.5
 FORBIDDEN_LABEL_TERMS = ("artifact_", "student_", "<student_name>", "<username>",
+                         "<classmate_name>", "<classmate_username>",
                          "rule_id", "criterion", "rubric")
 ITEM = re.compile(r"^(?P<label>.*?)\s*\(\s*(?P<sign>[-+−]?)\s*(?P<value>\d+(?:\.\d+)?)\s*\)\s*$")
 
