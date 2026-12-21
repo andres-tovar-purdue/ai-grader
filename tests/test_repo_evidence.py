@@ -230,6 +230,65 @@ class ReadCommitsTests(unittest.TestCase):
         self.assertIn("-z", args)
 
 
+class LinkedAccountsTests(unittest.TestCase):
+    """MSPE 29800 P5: links to more than one GitHub account stopped set-up."""
+
+    TWO_LINKS = INDEX_HTML.replace(
+        '<a href="https://github.com/avery-gh/AverySmoke-pr02.git">link</a>',
+        '<a href="https://github.com/avery-gh/AverySmoke-pr02.git">link</a> '
+        'and our team repo https://github.com/pat-gh/team-pr02 '
+        'and the numpy issue https://github.com/numpy/numpy/issues/1')
+
+    def fixture(self, directory):
+        fixture = RepositoryProject(directory, index_html=self.TWO_LINKS)
+        fixture.repos[("pat-gh", "team-pr02")] = make_repo(
+            fixture.root / "remotes" / "pat", [
+                ("Team start; see avery-gh for the plots", {
+                    "README.md": "Team repo of pat-gh and avery-gh; uses numpy.\n"},
+                 local(2026, 10, 17, 9, 0))])
+        own = fixture.repos[("avery-gh", "AverySmoke-pr02")]
+        (own / "notes.md").write_text("Copied from pat-gh; needs numpy.\n", encoding="utf-8")
+        git(own, "add", "--all")
+        git(own, "commit", "--quiet", "-m", "Notes about pat-gh",
+            when=local(2026, 10, 18, 21, 0))
+        student = next((fixture.project / "submissions").glob("* - asmoke *"))
+        (student / "analysis.py").write_text("import numpy as np\nprint(np.pi)\n",
+                                             encoding="utf-8")
+        return fixture
+
+    def test_every_linked_account_is_hidden_in_every_repository(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = self.fixture(directory)
+            with NoNetwork(fixture):
+                _, _, manifest = write_submission_manifest(fixture.project)
+            evidence = json.dumps(files_of(manifest, "Student_001"), ensure_ascii=False)
+            self.assertNotIn("avery-gh", evidence)
+            self.assertNotIn("pat-gh", evidence)
+            self.assertIn("<repo_owner>", evidence)
+
+    def test_public_library_links_are_not_downloaded_or_redacted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = self.fixture(directory)
+            with NoNetwork(fixture) as guard:
+                _, _, manifest = write_submission_manifest(fixture.project)
+            cloned = " ".join(str(arg) for call in guard.git_calls for arg in call)
+            self.assertNotIn("numpy", cloned)
+            own_files = [f for f in files_of(manifest, "Student_001")
+                         if f.get("source") != "github_repository"]
+            code = next(f["content"] for f in own_files if f["path"].endswith(".py"))
+            self.assertIn("import numpy as np", code)
+
+    def test_public_owners_and_extra_owners_from_the_environment(self):
+        text = ("https://github.com/numpy/numpy/issues/1 github.com/scikit-learn "
+                "github.com/Course-Account/lectures github.com/jdoe/p5")
+        repositories, profiles = find_github_links(text)
+        self.assertEqual(repositories, [("Course-Account", "lectures"), ("jdoe", "p5")])
+        self.assertEqual(profiles, [])
+        with patch.dict(os.environ, {"GRADER_PUBLIC_GITHUB_OWNERS": " course-account ,x"}):
+            repositories, _ = find_github_links(text)
+        self.assertEqual(repositories, [("jdoe", "p5")])
+
+
 class LinkParsingTests(unittest.TestCase):
     def test_finds_repositories_in_common_url_forms(self):
         text = ("https://github.com/Owner-1/repo.git and www.github.com/owner2/proj/tree/main "
@@ -750,8 +809,13 @@ class PrepareSubmissionsTests(unittest.TestCase):
             record = files_of(manifest, "Student_001", "github_repository")[0]
             record["content"] += "contact avery-gh\n"
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-            with self.assertRaises(repo_evidence.RepositoryEvidenceError):
+            with self.assertRaises(repo_evidence.RepositoryEvidenceError) as caught:
                 refresh_submission_checks(fixture.project)
+            # It says where, by anonymized ID and path, never naming the owner.
+            message = str(caught.exception)
+            self.assertIn("Student_001", message)
+            self.assertIn(record["path"], message)
+            self.assertNotIn("avery", message.lower())
 
     def test_owner_redaction_keeps_longer_words(self):
         identity = {"username": "zz_user", "full_name": "Zed Zulu"}
