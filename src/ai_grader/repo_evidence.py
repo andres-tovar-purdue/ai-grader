@@ -555,18 +555,30 @@ def submission_cutoff(identity):
 
 
 def read_commits(clone_path):
-    """All commits reachable from HEAD, newest first, with committer times."""
-    log = git_output(["log", "--format=%H%x1f%ct%x1f%cI%x1f%B%x1e"], clone_path)
+    """
+    All commits reachable from HEAD, newest first, with committer times.
+
+    Commits are separated by NUL (git log -z), which a commit message can't
+    contain; the message is the last field, so control characters in it
+    (a record separator, CRLF line ends) can't break a record. A record that
+    still can't be read is skipped instead of stopping the whole set-up.
+    """
+    log = git_output(["-c", "log.showSignature=false", "log", "-z",
+                      "--format=%H%x1f%ct%x1f%cI%x1f%B"], clone_path)
     if log is None:
         return []
     commits = []
-    for record in log.split("\x1e"):
-        record = record.strip("\n")
-        if not record:
+    for record in log.split("\x00"):
+        parts = record.strip("\r\n").split("\x1f", 3)
+        if len(parts) != 4:
             continue
-        sha, timestamp, committed_at, message = record.split("\x1f", 3)
-        commits.append({"sha": sha, "timestamp": int(timestamp),
-                        "committed_at": committed_at, "message": message.strip()})
+        sha, timestamp, committed_at, message = parts
+        try:
+            timestamp = int(timestamp)
+        except ValueError:
+            continue
+        commits.append({"sha": sha.strip(), "timestamp": timestamp,
+                        "committed_at": committed_at.strip(), "message": message.strip()})
     return commits
 
 

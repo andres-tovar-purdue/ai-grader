@@ -13,7 +13,7 @@ from unittest.mock import patch
 from ai_grader import repo_evidence
 from ai_grader.repo_evidence import (
     find_github_links, find_github_repositories, git_environment,
-    map_repositories, matches_pattern, parse_index, submission_cutoff,
+    map_repositories, matches_pattern, parse_index, read_commits, submission_cutoff,
 )
 from ai_grader.submission_checks import refresh_submission_checks
 from ai_grader.submission_processing import write_submission_manifest
@@ -193,6 +193,41 @@ def facts_of(manifest, student_id):
 def student_map(students=STUDENTS):
     return {f"Student_{i:03d}": {"username": u, "full_name": n}
             for i, (_, u, n) in enumerate(students, 1)}
+
+
+class ReadCommitsTests(unittest.TestCase):
+    def test_control_characters_in_messages_keep_every_commit(self):
+        # A record separator, a unit separator and CRLF line ends in commit
+        # messages once stopped a whole class's set-up (MSPE 29800 P5).
+        with tempfile.TemporaryDirectory() as directory:
+            repo = make_repo(Path(directory) / "repo", [
+                ("first", {"a.txt": "1"}, "2026-12-01T10:00:00"),
+                ("odd\x1emessage", {"a.txt": "2"}, "2026-12-02T10:00:00"),
+                ("unit\x1fseparator", {"a.txt": "3"}, "2026-12-03T10:00:00"),
+                ("windows\r\nline ends\r\n", {"a.txt": "4"}, "2026-12-04T10:00:00"),
+            ])
+            commits = read_commits(repo)
+        self.assertEqual([c["message"].replace("\r", "") for c in commits],
+                         ["windows\nline ends", "unit\x1fseparator", "odd\x1emessage", "first"])
+        self.assertTrue(all(len(c["sha"]) == 40 for c in commits))
+        self.assertEqual(sorted(c["timestamp"] for c in commits),
+                         [c["timestamp"] for c in reversed(commits)])
+
+    def test_unreadable_records_are_skipped_not_fatal(self):
+        output = ("a" * 40 + "\x1f1764583200\x1f2026-12-01T10:00:00+00:00\x1fgood\n\x00"
+                  "gpg: some unexpected line\x00"
+                  + "b" * 40 + "\x1fnot-a-number\x1f2026-12-01T10:00:00+00:00\x1fbad time\x00\r\n")
+        with patch.object(repo_evidence, "git_output", return_value=output):
+            commits = read_commits(Path("unused"))
+        self.assertEqual([c["message"] for c in commits], ["good"])
+        self.assertEqual(commits[0]["sha"], "a" * 40)
+
+    def test_signature_display_is_turned_off(self):
+        with patch.object(repo_evidence, "git_output", return_value="") as output:
+            read_commits(Path("unused"))
+        args = output.call_args[0][0]
+        self.assertEqual(args[:2], ["-c", "log.showSignature=false"])
+        self.assertIn("-z", args)
 
 
 class LinkParsingTests(unittest.TestCase):
