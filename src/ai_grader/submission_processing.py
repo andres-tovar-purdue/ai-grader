@@ -576,6 +576,126 @@ def load_notebook(data):
     return notebook, None
 
 
+# Saved notebook outputs and Markdown attachments hold pictures as base64
+# text. Name redaction must not touch it: short names and usernames turn up
+# inside long base64 by chance, and a placeholder written there corrupts the
+# picture, so the API rejects the student's whole request (MSPE 29800 P5).
+# A name in a picture can't be redacted as text anyway; pictures go to the
+# model as pictures, like PNG files submitted on their own.
+def is_binary_mime(mime):
+    """True for base64 picture/media data in a notebook (SVG is text)."""
+    mime = str(mime).lower()
+    return (mime.startswith(("image/", "audio/", "video/"))
+            or mime in {"application/pdf", "application/octet-stream"}) \
+        and mime != "image/svg+xml"
+
+
+def notebook_binary_payloads(notebook):
+    """The base64 strings of a parsed notebook's picture outputs and attachments."""
+    payloads = []
+
+    def collect(bundle):
+        if not isinstance(bundle, dict):
+            return
+        for mime, value in bundle.items():
+            if not is_binary_mime(mime):
+                continue
+            if isinstance(value, str):
+                payloads.append(value)
+            elif isinstance(value, list):
+                payloads.extend(item for item in value if isinstance(item, str))
+
+    for cell in notebook.get("cells", []):
+        if not isinstance(cell, dict):
+            continue
+        for output in cell.get("outputs") or []:
+            if isinstance(output, dict):
+                collect(output.get("data"))
+        attachments = cell.get("attachments")
+        if isinstance(attachments, dict):
+            for bundle in attachments.values():
+                collect(bundle)
+    return [payload for payload in payloads if payload]
+
+
+def _json_fragment(value):
+    """How a string appears inside JSON text, without the quotes."""
+    return json.dumps(value, ensure_ascii=False)[1:-1]
+
+
+def redact_notebook_text(text, redact):
+    """
+    Apply redact (a text -> text function) to a notebook's JSON text while
+    leaving the base64 data of its pictures exactly as it was. Each picture
+    is swapped for a token of private-use characters (never a letter, digit
+    or name), the rest is redacted, and the pictures are put back; so a
+    notebook with no name inside its pictures comes out exactly as plain
+    redaction made it. Text that is not a notebook is redacted whole.
+    """
+    notebook, _ = load_notebook(text)
+    if notebook is None:
+        return redact(text)
+    payloads = sorted(set(notebook_binary_payloads(notebook)), key=len, reverse=True)
+    if not payloads:
+        return redact(text)
+    tokens = {}
+    protected = text
+    for index, payload in enumerate(payloads):
+        fragment = _json_fragment(payload)
+        if fragment not in protected:
+            # Written with other JSON escapes: redact the parsed strings.
+            return _redact_notebook_strings(notebook, set(payloads), redact)
+        token = ("\ue000" + "".join(chr(0xE010 + int(digit)) for digit in str(index))
+                 + "\ue001")
+        protected = protected.replace(fragment, token)
+        tokens[token] = fragment
+    redacted = redact(protected)
+    for token, fragment in tokens.items():
+        redacted = redacted.replace(token, fragment)
+    return redacted
+
+
+def _redact_notebook_strings(notebook, payloads, redact):
+    """Redact every string value of a parsed notebook except picture data."""
+
+    def walk(value):
+        if isinstance(value, str):
+            return value if value in payloads else redact(value)
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        if isinstance(value, dict):
+            return {key: walk(item) for key, item in value.items()}
+        return value
+
+    return json.dumps(walk(notebook), indent=1, ensure_ascii=False) + "\n"
+
+
+def without_notebook_payloads(text):
+    """
+    A notebook's JSON text with its picture data left out, for identity
+    checks: base64 holds names only by chance, and pictures are not text.
+    Text that is not a notebook is returned unchanged.
+    """
+    notebook, _ = load_notebook(text)
+    if notebook is None:
+        return text
+    for payload in sorted(set(notebook_binary_payloads(notebook)), key=len, reverse=True):
+        text = text.replace(_json_fragment(payload), "")
+    return text
+
+
+def checked_view(file_info):
+    """
+    A file record as identity checks should see it: a notebook's content
+    without its picture data (without_notebook_payloads); others unchanged.
+    """
+    content = file_info.get("content")
+    if (isinstance(content, str)
+            and str(file_info.get("path", "")).lower().endswith(".ipynb")):
+        return {**file_info, "content": without_notebook_payloads(content)}
+    return file_info
+
+
 # Characters of redacted text kept per PDF; the rest is cut and reported.
 PDF_TEXT_CHARACTER_LIMIT = 50_000
 
@@ -652,7 +772,12 @@ def inventory_submission_files(
             raw_text[path] = read_text_file(path)
         elif path.suffix.lower() == ".pdf":
             pdf_text[path] = extract_pdf_text(path)
-    scanned = [raw_text.get(path, "") for path in raw_text
+    # Notebooks without their picture data: base64 holds names and links
+    # only by chance (without_notebook_payloads).
+    scan_text = {path: (without_notebook_payloads(text) if path.suffix.lower() == ".ipynb"
+                        else text)
+                 for path, text in raw_text.items()}
+    scanned = [scan_text.get(path, "") for path in scan_text
                if path.suffix.lower() in LINK_SCAN_EXTENSIONS]
     scanned += [extraction["text"] for extraction in pdf_text.values()]
     repositories, profiles = find_github_links("\n".join(scanned))
@@ -663,7 +788,7 @@ def inventory_submission_files(
     # names and surnames on their own are redacted from every file too.
     classmates = classmates_with_mentions(
         classmates,
-        list(raw_text.values())
+        list(scan_text.values())
         + [extraction["text"] for extraction in pdf_text.values()]
         + [entry["relative_path"].as_posix() for entry in entries],
     )
@@ -713,7 +838,9 @@ def inventory_submission_files(
             }
 
         if file_type == "text":
-            file_info["content"] = redact(raw_text[path])
+            file_info["content"] = (redact_notebook_text(raw_text[path], redact)
+                                    if path.suffix.lower() == ".ipynb"
+                                    else redact(raw_text[path]))
             file_info["size_bytes"] = len(
                 file_info["content"].encode("utf-8")
             )
@@ -984,6 +1111,8 @@ def leak_locations(manifest, student_map, limit=5):
             kinds.append((student_id, kind, values))
 
     def found(blob):
+        if isinstance(blob, dict) and "content" in blob:
+            blob = checked_view(blob)
         blob = json.dumps(blob, ensure_ascii=False).casefold()
         return [(student_id, kind) for student_id, kind, values in kinds
                 if any(value in blob for value in values)]
@@ -1011,8 +1140,16 @@ def leak_locations(manifest, student_map, limit=5):
 
 
 def validate_anonymized_manifest(manifest, student_map):
-    """Ensure known identities and source paths are absent from AI-facing JSON."""
-    serialized = json.dumps(manifest, ensure_ascii=False).casefold()
+    """
+    Ensure known identities and source paths are absent from AI-facing JSON.
+    Notebook picture data is not checked (checked_view): names turn up in
+    base64 only by chance, and redaction leaves pictures untouched.
+    """
+    checked = {**manifest, "submissions": [
+        {**submission, "files": [checked_view(item) for item in submission.get("files", [])]}
+        for submission in manifest.get("submissions", [])
+    ]}
+    serialized = json.dumps(checked, ensure_ascii=False).casefold()
     forbidden = []
 
     for student in student_map.values():

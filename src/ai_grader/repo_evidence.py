@@ -45,6 +45,7 @@ from ai_grader.archives import (
 from ai_grader.submission_processing import (
     anonymize_folder,
     anonymize_relative_path,
+    checked_view,
     classify_file,
     classmates_for,
     content_key,
@@ -53,6 +54,7 @@ from ai_grader.submission_processing import (
     path_words,
     read_text_file,
     redact_identity,
+    redact_notebook_text,
 )
 
 
@@ -690,7 +692,10 @@ def copy_repository_file(source, relative, identity, owner, destination_root):
         "source": REPOSITORY_SOURCE,
     }
     if file_type == "text":
-        record["content"] = redact(read_text_file(source), identity, owner)
+        text = read_text_file(source)
+        record["content"] = (
+            redact_notebook_text(text, lambda part: redact(part, identity, owner))
+            if source.suffix.lower() == ".ipynb" else redact(text, identity, owner))
         record["size_bytes"] = len(record["content"].encode("utf-8"))
         destination.write_text(record["content"], encoding="utf-8")
     else:
@@ -1039,13 +1044,15 @@ def verify_repository_redaction(manifest, repository_map):
             entry = {"repositories": entry}
         owners = {item["owner"] for key in ("repositories", "profiles", "candidates")
                   for item in entry.get(key, [])}
-        # Owners are redacted from all of the student's file names and text.
-        evidence = json.dumps(submission["files"], ensure_ascii=False)
+        # Owners are redacted from all of the student's file names and text
+        # (not from notebook pictures, which redaction leaves untouched).
+        files = [checked_view(item) for item in submission["files"]]
+        evidence = json.dumps(files, ensure_ascii=False)
         for owner in owners:
             # An owner too short to redact safely has no forms to look for.
             if owner_forms(owner) and owner_pattern(owner).search(evidence):
                 # Say where (anonymized IDs and paths only, never the owner).
-                where = next((item.get("path", "?") for item in submission["files"]
+                where = next((item.get("path", "?") for item in files
                               if owner_pattern(owner).search(
                                   json.dumps(item, ensure_ascii=False))), "?")
                 raise RepositoryEvidenceError(
