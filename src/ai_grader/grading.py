@@ -243,15 +243,38 @@ def archive_section(relative_path, file_info):
     return "\n".join(lines)
 
 
+def spec_uses_repository(spec):
+    """True when the rubric mentions GitHub or a repository anywhere."""
+    return bool(re.search(r"github|repositor", json.dumps(spec), re.IGNORECASE))
+
+
 def build_student_input(spec, submission, student_root, instructions):
     """Build one multimodal request without parsing or executing SLX models."""
+    from ai_grader.repo_evidence import REPOSITORY_SOURCE
+
     content = []
     artifact_inventory = []
     text_sections = []
     image_limitations = []
     slx_preflight = preflight_slx_artifacts(submission, student_root)
 
-    for file_info in submission["files"]:
+    # Files from a GitHub repository the student linked are left out when the
+    # rubric has no repository requirement (MSPE 29800 P5: one student's
+    # linked repository made the request exceed the model's context window).
+    # Students without repository files get exactly the request they did.
+    files = submission["files"]
+    if not spec_uses_repository(spec):
+        left_out = [item for item in files if item.get("source") == REPOSITORY_SOURCE]
+        if left_out:
+            files = [item for item in files if item.get("source") != REPOSITORY_SOURCE]
+            text_sections.append(
+                "GITHUB REPOSITORY EVIDENCE LEFT OUT:\nThe approved rubric has no GitHub "
+                f"or repository requirement, so the {len(left_out)} file(s) AI Grader "
+                "downloaded from a GitHub repository linked in this submission were not "
+                "included. Grade the Brightspace submission files only; the repository "
+                "is not part of this assignment, and its absence here is not missing work.")
+
+    for file_info in files:
         relative_path = file_info["path"]
         path = student_root / relative_path
         extension = path.suffix.lower()

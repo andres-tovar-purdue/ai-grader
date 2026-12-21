@@ -786,6 +786,9 @@ class PrepareSubmissionsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             fixture, _, _ = prepare(directory)
             _, spec, _, manifest, anonymized = load_grading_inputs(fixture.project)
+            # A rubric with a repository part (without one, repository files
+            # are left out: test_repository_scope).
+            spec["project"]["description"] = "Notebook plus a GitHub repository."
             submission = next(s for s in manifest["submissions"]
                               if s["student_id"] == "Student_001")
             request = build_student_input(spec, submission,
