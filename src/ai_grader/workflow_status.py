@@ -5,8 +5,10 @@ Three stages: Set up (sort the files, unpack the Brightspace download,
 anonymize the submissions and download the GitHub repositories), Rubric
 (AI draft, reviewer's corrections, the instructor's approval) and Grade
 (grade, then write results\\NAME_grades_summary.csv,
-results\\NAME_grades_detailed.csv and results\\NAME_brightspace_feedback.zip;
-the instructor's edits in the detailed file are applied on the next continue).
+results\\NAME_grades_detailed.csv, results\\NAME_brightspace_feedback.zip and,
+when a Brightspace grades export is in the project folder,
+results\\NAME_brightspace_grades_import.csv; the instructor's edits in the
+detailed file are applied on the next continue).
 
 Read-only and local: no model calls, nothing written. Safe to paste into a
 chat: it prints counts, versions and file names that AI Grader creates, never
@@ -257,6 +259,7 @@ def project_state(project_path, cwd=None):
     from ai_grader.course_policy import course_policy_path, project_policy_path
     from ai_grader.project_setup import loose_instructor_files
     from ai_grader.brightspace_feedback import feedback_state, feedback_zip_path
+    from ai_grader.brightspace_import import grades_import_path, grades_import_state
     from ai_grader.results import results_paths, results_state
     from ai_grader.reviewed_intake import reviewed_packages
     from ai_grader.workflow_records import (
@@ -384,6 +387,7 @@ def project_state(project_path, cwd=None):
     final_path = latest(finals, FINALIZATION_PATTERN)
     outcome = results_state(project_path)
     feedback = feedback_state(project_path)
+    grades_import = grades_import_state(project_path)
     out_of = facts["settings"].get("out_of")
     results_current = (outcome["written"] and final_path is not None
                        and outcome["finalization"]
@@ -398,6 +402,9 @@ def project_state(project_path, cwd=None):
                  results_written=outcome["written"], results_current=results_current,
                  feedback_needed=feedback["needed"], feedback_current=feedback["current"],
                  feedback_files=feedback["files"],
+                 grades_import_needed=grades_import["needed"],
+                 grades_import_current=grades_import["current"],
+                 grades_import_written=grades_import["written"],
                  edits=edits, summary_edited=outcome["summary_edited"],
                  results_problems=len(outcome["problems"]), flagged=outcome["flagged"])
     if added_after:
@@ -413,11 +420,16 @@ def project_state(project_path, cwd=None):
             f"{summary_path.name} was changed by hand. AI Grader writes it from the detailed "
             f"file and won't overwrite your change: delete {summary_path.name} and make the "
             f"change in {detailed_path.name} (Your Grade, Reason or Comment).")
-    feedback_missing = results_current and feedback["needed"] and not feedback["current"]
+    if grades_import["problem"]:
+        warnings.append("Brightspace grades export: " + grades_import["problem"])
+    brightspace_missing = results_current and (
+        (feedback["needed"] and not feedback["current"])
+        or (grades_import["needed"] and not grades_import["current"]
+            and not grades_import["problem"]))
     grade_done = (rubric_done and prepared and not added_after and bool(run) and not invalid
                   and not stale_run and results_current and not edits
                   and not outcome["problems"] and not outcome["summary_edited"]
-                  and not feedback_missing)
+                  and not brightspace_missing and not grades_import["problem"])
     if run_path and run is not None:
         grade_detail = (f"{run_path.name}: {counted(len(results), 'student')} graded, model "
                         f"{(run or {}).get('model', 'unknown')}"
@@ -427,6 +439,8 @@ def project_state(project_path, cwd=None):
                              + (f", {counted(outcome['flagged'], 'student')} to check"
                                 if outcome["flagged"] else "")
                              + (f", {counted(edits, 'change')} of yours to apply" if edits else "")
+                             + (", Brightspace grades import written"
+                                if grades_import["current"] and results_current else "")
                              + (", feedback ZIP for Brightspace written"
                                 if feedback["current"] and results_current else ""))
     else:
@@ -486,6 +500,9 @@ def project_state(project_path, cwd=None):
     elif outcome["problems"] or outcome["summary_edited"]:
         action = you("Fix the results files as described under Needs attention, then run "
                      "continue.", continue_command)
+    elif grades_import["problem"] and results_current and not edits:
+        action = you("Fix the Brightspace grades export as described under Needs attention, "
+                     "then run continue.", continue_command)
     elif not grade_done:
         if not run or stale_run:
             text = ("Grade the submissions (one AI request per student, failed ones retried "
@@ -499,26 +516,31 @@ def project_state(project_path, cwd=None):
         elif outcome["written"] and edits:
             text = (f"Apply your {counted(edits, 'change')} from the detailed file and "
                     "rewrite both results files (no AI request).")
-        elif feedback_missing:
+        elif brightspace_missing:
             text = None
         else:
             text = "Write the summary and detailed results files (no AI request)."
-        action = (auto("feedback", "Write the Brightspace feedback ZIP from the summary "
-                                   "(no AI request).") if text is None
-                  else auto("grade", text))
+        action = (auto("brightspace", "Write the Brightspace files (grades import and "
+                                      "feedback ZIP) from the summary (no AI request).")
+                  if text is None else auto("grade", text))
     else:
         summary_path, detailed_path = results_paths(project_path)
+        grades_text = (
+            f"import {quoted(windows_path(grades_import_path(project_path), cwd))} with "
+            "Grades > Import" if grades_import["current"] else
+            "enter the grades in Brightspace (or export the grade item from Brightspace "
+            "into the project folder and run continue for an import file)")
         action = you(
-            f"Check {quoted(windows_path(summary_path, cwd))} and enter the grades in "
-            "Brightspace"
-            + (f", then upload {quoted(windows_path(feedback_zip_path(project_path), cwd))} "
+            f"Check {quoted(windows_path(summary_path, cwd))}, then {grades_text}"
+            + (f", and upload {quoted(windows_path(feedback_zip_path(project_path), cwd))} "
                "with Assignments > the assignment > Add Feedback Files, check a student or "
                "two and publish" if feedback["current"] else "")
             + " (AI Grader never uploads or releases grades)."
             + (f" {counted(outcome['flagged'], 'student')} flagged for a check (Check column "
                "of the detailed file)." if outcome["flagged"] else "")
             + f" To change a grade or comment, edit Your Grade, Reason or Comment in "
-              f"{detailed_path.name} and run continue (the feedback ZIP is rewritten too).")
+              f"{detailed_path.name} and run continue (the Brightspace files are rewritten "
+              "too).")
 
     done = [setup_done, rubric_done, grade_done]
     details = [setup_detail, rubric_detail, grade_detail]
