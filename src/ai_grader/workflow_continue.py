@@ -23,7 +23,7 @@ AI Grader creates, never student names.
 import os
 from pathlib import Path
 
-from ai_grader.workflow_status import counted, project_state
+from ai_grader.workflow_status import counted, project_state, verb
 
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -66,6 +66,9 @@ def _setup(project_path, say):
             + ", ".join(sorted_files["already_there"]))
     if sorted_files["left"]:
         say("Not sorted (unknown type): " + ", ".join(sorted_files["left"]))
+    if sorted_files["grades_export"]:
+        say("Brightspace grades export left at the top (filled in after grading): "
+            + ", ".join(sorted_files["grades_export"]))
     policy = install_policy(project_path)
     if policy:
         say(f"Course grading policy copied to rubric\\{policy.name}.")
@@ -370,12 +373,14 @@ def _write_results(project_path, state, say):
     if unreadable:
         say(f"  Deductions for {', '.join(unreadable)} aren't written as 'label (-points)'; "
             "their comments list them as written.")
-    _write_feedback(project_path, say, summary_path)
+    _write_brightspace(project_path, say, summary_path)
 
 
-def _write_feedback(project_path, say, summary_path=None):
-    """The Brightspace feedback ZIP from the summary file (no AI request)."""
+def _write_brightspace(project_path, say, summary_path=None):
+    """The Brightspace files from the summary: grades import and feedback ZIP (no AI)."""
+    from ai_grader.brightspace import BrightspaceError
     from ai_grader.brightspace_feedback import write_feedback_zip
+    from ai_grader.brightspace_import import write_grades_import
     from ai_grader.results import results_paths
     summary_path = summary_path or results_paths(project_path)[0]
     try:
@@ -390,6 +395,32 @@ def _write_feedback(project_path, say, summary_path=None):
             "submissions\\ got no file: paste their comments from the summary.")
     if written["no_comment"]:
         say(f"  {counted(written['no_comment'], 'student')} with an empty comment got no file.")
+    try:
+        grades = write_grades_import(project_path, summary_path)
+    except BrightspaceError as error:
+        raise ContinueStopped(f"The Brightspace grades import file was not written: "
+                              f"{error}") from None
+    if grades is None:
+        say("Grades for Brightspace: to get a file ready for Grades > Import, export this "
+            "grade item from Brightspace (Grades > Export) into the project folder and run "
+            "continue (no AI request).")
+    else:
+        say(f"Grades for Brightspace: results\\{grades['path'].name} "
+            f"({counted(grades['written'], 'grade')} for Grades > Import, from "
+            f"{grades['export']}).")
+        if grades["no_grade"]:
+            missing = grades["no_grade"]
+            say(f"  {counted(missing, 'student')} in the Brightspace export "
+                f"{verb(missing, 'has', 'have')} no grade from AI Grader (no submission?) and "
+                f"{verb(missing, 'is', 'are')} left out of the import file: enter "
+                f"{verb(missing, 'that grade', 'those grades')} in Brightspace.")
+        if grades["not_in_export"]:
+            say(f"  {counted(grades['not_in_export'], 'graded student')} "
+                f"{verb(grades['not_in_export'], 'is', 'are')} not in the Brightspace export "
+                "and left out: check the class list.")
+        if grades["no_grade"] or grades["not_in_export"]:
+            say(f"  Usernames: results\\{project_path.name}_brightspace_grades_unmatched.txt "
+                "(names; don't share it).")
 
 
 def continue_project(project_path, approve=False, say=print, model=None, out_of=None):
@@ -453,9 +484,10 @@ def continue_project(project_path, approve=False, say=print, model=None, out_of=
         elif key == "grade":
             say("Step 3, grade:")
             _grade(project_path, state, say, model=model)
-        elif key == "feedback":
-            say("Step 3, grade: writing the Brightspace feedback ZIP (no AI request)...")
-            _write_feedback(project_path, say)
+        elif key == "brightspace":
+            say("Step 3, grade: writing the Brightspace files from the summary (no AI "
+                "request)...")
+            _write_brightspace(project_path, say)
         else:
             raise ContinueStopped(f"Unknown step: {key}")
     raise ContinueStopped("Stopped after too many steps; run status to see where things stand.")
