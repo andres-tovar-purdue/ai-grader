@@ -415,7 +415,7 @@ class StatusTests(ProjectBuilder, unittest.TestCase):
         from ai_grader.brightspace_feedback import feedback_zip_path
         feedback_zip_path(self.project).unlink()
         state = self.state()
-        self.assertEqual((state["current_stage"], state["next"]["key"]), ("grade", "feedback"))
+        self.assertEqual((state["current_stage"], state["next"]["key"]), ("grade", "brightspace"))
         self.assertIn("no AI request", state["next"]["text"])
         self.finalize_feedback()
         self.assertIsNone(self.state()["current_stage"])

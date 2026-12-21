@@ -383,9 +383,72 @@ class ContinueTests(unittest.TestCase):
         calls = len(fakes.calls)
         state = self.run_continue(fakes)
         self.assertEqual(len(fakes.calls), calls)                  # No AI request at all.
-        self.assertIn("writing the Brightspace feedback ZIP (no AI request)", self.text())
+        self.assertIn("writing the Brightspace files from the summary (no AI", self.text())
         self.assertEqual(len(self.feedback_files()), 2)
         self.assertIsNone(state["current_stage"])
+
+    def test_the_brightspace_grades_export_becomes_an_import_file(self):
+        from ai_grader.brightspace_import import grades_import_path
+        export = self.project / "project3_grade_brightspace.csv"
+        export.write_text(
+            "OrgDefinedId,Username,Project 3 Points Grade <Numeric MaxPoints:100 Weight:100>,"
+            "End-of-Line Indicator\r\n#035000001,#astudent,,#\r\n#035000002,#jexample,,#\r\n"
+            "#035000003,#nosubmit,,#\r\n", encoding="utf-8", newline="")
+        fakes = Fakes(self.project)
+        self.run_continue(fakes)
+        # Kept at the top: never a dataset, never in the review package.
+        self.assertTrue(export.is_file())
+        self.assertFalse((self.project / "datasets" / export.name).exists())
+        with zipfile.ZipFile(self.project / "grader" / "review_package_v001.zip") as archive:
+            self.assertFalse(any(export.name in name for name in archive.namelist()))
+        self.assertIn("Brightspace grades export left at the top", self.text())
+        state = self.run_continue(fakes, approve=True)
+        self.assertIsNone(state["current_stage"])
+        self.assertIn("Grades for Brightspace: results\\demo_fa26_prj3_brightspace_grades_"
+                      "import.csv (2 grades for Grades > Import", self.text())
+        self.assertIn("1 student in the Brightspace export has no grade", self.text())
+        self.assertIn("Grades > Import", state["next"]["text"])
+        lines = grades_import_path(self.project).read_bytes().decode("utf-8").split("\r\n")
+        self.assertEqual(lines[1:], ["#035000001,#astudent,97,#", "#035000002,#jexample,97,#", ""])
+        for secret in ("astudent", "jexample", "nosubmit"):
+            self.assertNotIn(secret, self.text())
+
+        # Your grade goes into the import file too (no AI request).
+        rows = self.detailed_rows()
+        header = rows[0]
+        by_user = {row[1]: index for index, row in enumerate(rows) if index}
+        rows[by_user["astudent"]][header.index("Your Grade (out of 100)")] = "80"
+        rows[by_user["astudent"]][header.index("Reason")] = "Late submission"
+        self.save_detailed(rows)
+        calls = len(fakes.calls)
+        self.run_continue(fakes)
+        self.assertEqual(fakes.calls[calls:], ["finalize_grading"])
+        lines = grades_import_path(self.project).read_bytes().decode("utf-8").split("\r\n")
+        self.assertIn("#035000001,#astudent,80,#", lines)
+
+    def test_a_grades_export_added_after_grading_needs_no_ai_request(self):
+        from ai_grader.brightspace_import import grades_import_path
+        fakes = Fakes(self.project)
+        self.run_continue(fakes)
+        self.run_continue(fakes, approve=True)
+        self.assertIn("export this grade item from Brightspace", self.text())
+        (self.project / "grades_export.csv").write_text(
+            "OrgDefinedId,Username,Project 3 Points Grade <Numeric MaxPoints:100>,"
+            "End-of-Line Indicator\n#1,#astudent,,#\n#2,#jexample,,#\n", encoding="utf-8")
+        state = project_state(self.project)
+        self.assertEqual(state["next"]["key"], "brightspace")
+        calls = len(fakes.calls)
+        state = self.run_continue(fakes)
+        self.assertEqual(len(fakes.calls), calls)
+        self.assertTrue(grades_import_path(self.project).is_file())
+        self.assertIsNone(state["current_stage"])
+        # An export for another scale stops with a clear way out.
+        (self.project / "grades_export.csv").write_text(
+            "OrgDefinedId,Username,Project 3 Points Grade <Numeric MaxPoints:50>,"
+            "End-of-Line Indicator\n#1,#astudent,,#\n", encoding="utf-8")
+        state = project_state(self.project)
+        self.assertEqual(state["next"]["who"], "you")
+        self.assertIn("--out-of 50", " ".join(state["warnings"]))
 
     def test_failed_students_are_asked_again_once(self):
         fakes = Fakes(self.project, invalid_first=1)
