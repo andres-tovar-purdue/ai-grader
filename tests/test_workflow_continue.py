@@ -250,6 +250,11 @@ class ContinueTests(unittest.TestCase):
         with detailed.open("w", encoding="utf-8-sig", newline="") as stream:
             csv.writer(stream).writerows(rows)
 
+    def feedback_files(self):
+        from ai_grader.brightspace_feedback import feedback_zip_path
+        with zipfile.ZipFile(feedback_zip_path(self.project)) as archive:
+            return {name: archive.read(name).decode("utf-8") for name in archive.namelist()}
+
     def summary_rows(self):
         from ai_grader.results import results_paths
         summary, _ = results_paths(self.project)
@@ -306,6 +311,17 @@ class ContinueTests(unittest.TestCase):
                                       "AI Grade (out of 100)", "Your Grade (out of 100)",
                                       "Reason", "Check", "Comment"])
         self.assertIn("Data Inspection and Preparation (25)", header)
+        # The feedback ZIP for Brightspace: one file per student, in the newest submission
+        # folder, named after the assignment, with the summary's comment.
+        self.assertIn("Feedback for Brightspace: results\\demo_fa26_prj3_brightspace_feedback.zip"
+                      " (2 feedback files, 'Feedback - Project 3.txt'", self.text())
+        self.assertIn("Add Feedback Files", state["next"]["text"])
+        feedback = self.feedback_files()
+        self.assertEqual(sorted(feedback), [
+            "100001-2000 - astudent Avery Student - Oct 3, 2026 745 PM/Feedback - Project 3.txt",
+            "100002-2000 - jexample Jordan Example - Oct 3, 2026 745 PM/Feedback - Project 3.txt"])
+        self.assertTrue(all(text.startswith("\ufeffGood work!\r\n\r\nGood.\r\n")
+                            for text in feedback.values()))
         for secret in ("Avery", "Jordan", "astudent", "jexample"):
             self.assertNotIn(secret, self.text())
 
@@ -332,6 +348,9 @@ class ContinueTests(unittest.TestCase):
         summary = {row["Username"]: row for row in self.summary_rows()}
         self.assertEqual(summary["astudent"]["Grade"], "80")
         self.assertEqual(summary["jexample"]["Comment"], "Excellent work, nothing to add.")
+        feedback = {name.split(" - ")[1].split()[0]: text
+                    for name, text in self.feedback_files().items()}
+        self.assertEqual(feedback["jexample"], "\ufeffExcellent work, nothing to add.\r\n")
         rows = self.detailed_rows()
         kept = {row[1]: row for row in rows[1:]}
         self.assertEqual(kept["astudent"][header.index("Your Grade (out of 100)")], "80")
@@ -349,6 +368,24 @@ class ContinueTests(unittest.TestCase):
         self.assertIn("Points lost (out of 100): Plot has no legend (-0.5).",
                       summary["astudent"]["Comment"])
         self.assertEqual(summary["jexample"]["Comment"], "Excellent work, nothing to add.")
+
+    def test_results_from_an_earlier_version_get_their_feedback_zip(self):
+        from ai_grader.brightspace_feedback import feedback_zip_path
+        from ai_grader.workflow_records import read_record, record_path
+        fakes = Fakes(self.project)
+        self.run_continue(fakes)
+        self.run_continue(fakes, approve=True)
+        # As written before this version: results, but no feedback ZIP or record.
+        feedback_zip_path(self.project).unlink()
+        record = read_record(self.project)
+        record.pop("feedback")
+        record_path(self.project).write_text(json.dumps(record), encoding="utf-8")
+        calls = len(fakes.calls)
+        state = self.run_continue(fakes)
+        self.assertEqual(len(fakes.calls), calls)                  # No AI request at all.
+        self.assertIn("writing the Brightspace feedback ZIP (no AI request)", self.text())
+        self.assertEqual(len(self.feedback_files()), 2)
+        self.assertIsNone(state["current_stage"])
 
     def test_failed_students_are_asked_again_once(self):
         fakes = Fakes(self.project, invalid_first=1)

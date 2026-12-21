@@ -20,7 +20,7 @@ At any point: "Where are we?" / "Continue where we stopped" returns the stage, w
 
 ## Getting grades into Brightspace (options, best first)
 1. **Grades CSV import** (Brightspace Grades → Import): scores for all students in one upload, no IT approval. AI Grader writes the file in Brightspace's import format, keyed by username/OrgDefinedId from the private student map. Whether feedback text can go in the same import needs checking.
-2. **Feedback:** if the import can't carry comments, the agent produces a per-student list (username → feedback) for quick copy-paste, in Brightspace's grading order.
+2. **Feedback:** `continue` writes `results\NAME_brightspace_feedback.zip` for Assignments → **Add Feedback Files**, which takes "a compressed zip file in the same format that it was downloaded": one `Feedback - <assignment>.txt` per student, in the student's newest submission folder (names from the private student map, never shown). The summary's Comment column is the same text, for copy-paste into the Feedback box.
 3. **Brightspace API (Valence):** can write assignment scores and feedback directly, but requires app registration/API access approved by Purdue IT. Worth asking about; don't depend on it this term.
 
 ## Privacy across stages

@@ -116,7 +116,8 @@ class ProjectBuilder:
         return path
 
     def finalize(self, run_path, students=4, flagged=1, out_of=None):
-        """A finalization and the two results files, as continue writes them."""
+        """A finalization, the two results files and the feedback ZIP, as continue writes them."""
+        from ai_grader.brightspace_feedback import write_feedback_zip
         from ai_grader.results import write_results
         final = self.project / "grader" / "finalizations" / run_path.name / "finalization_v001"
         final.mkdir(parents=True)
@@ -137,8 +138,14 @@ class ProjectBuilder:
                                  "Check the plot" if i < flagged else ""])
         spec = {"project": {"total_points": 100},
                 "tasks": [{"task_id": "T1", "title": "Task I: Everything", "max_points": 100}]}
-        write_results(self.project, final, spec, {}, out_of)
+        summary, _ = write_results(self.project, final, spec, {}, out_of)
+        write_feedback_zip(self.project, summary)
         return final
+
+    def finalize_feedback(self):
+        from ai_grader.brightspace_feedback import write_feedback_zip
+        from ai_grader.results import results_paths
+        write_feedback_zip(self.project, results_paths(self.project)[0])
 
     def ready_to_grade(self):
         self.set_up_folders()
@@ -399,7 +406,19 @@ class StatusTests(ProjectBuilder, unittest.TestCase):
         self.assertIn("results\\demo_fa26_prj3_grades_summary.csv", state["next"]["text"])
         self.assertIn("1 student flagged for a check", state["next"]["text"])
         self.assertIn("results written, 1 student to check", stage(state, "grade")["detail"])
+        self.assertIn("feedback ZIP for Brightspace written", stage(state, "grade")["detail"])
+        self.assertIn("results\\demo_fa26_prj3_brightspace_feedback.zip", state["next"]["text"])
+        self.assertIn("Add Feedback Files", state["next"]["text"])
         self.assert_private(state)
+
+        # A deleted (or older) feedback ZIP is written again without an AI request.
+        from ai_grader.brightspace_feedback import feedback_zip_path
+        feedback_zip_path(self.project).unlink()
+        state = self.state()
+        self.assertEqual((state["current_stage"], state["next"]["key"]), ("grade", "feedback"))
+        self.assertIn("no AI request", state["next"]["text"])
+        self.finalize_feedback()
+        self.assertIsNone(self.state()["current_stage"])
 
         summary, detailed = results_paths(self.project)
         with detailed.open(encoding="utf-8-sig", newline="") as stream:
