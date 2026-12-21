@@ -83,7 +83,10 @@ python -m ai_grader status PROJECT_ID               # where things stand (counts
    Brightspace) and `PROJECT_ID_grades_detailed.csv` (every task's score and comment,
    the AI grade and a Check column). The AI grade stands unless you change it: type
    **Your Grade** (and a **Reason**, such as "Late submission") or rewrite the
-   **Comment** in the detailed file and run `continue` again.
+   **Comment** in the detailed file and run `continue` again. It also writes
+   `PROJECT_ID_brightspace_feedback.zip`, one feedback file per student in the
+   download's folder layout, for Brightspace's **Add Feedback Files** (Assignments →
+   the assignment). AI Grader never uploads or publishes anything.
 
 `--out-of 100` reports grades out of 100 for a rubric worth another total. A course's
 standing grading policy (`projects\_policies\COURSE.md`) is applied to every project

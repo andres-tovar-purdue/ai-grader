@@ -370,6 +370,26 @@ def _write_results(project_path, state, say):
     if unreadable:
         say(f"  Deductions for {', '.join(unreadable)} aren't written as 'label (-points)'; "
             "their comments list them as written.")
+    _write_feedback(project_path, say, summary_path)
+
+
+def _write_feedback(project_path, say, summary_path=None):
+    """The Brightspace feedback ZIP from the summary file (no AI request)."""
+    from ai_grader.brightspace_feedback import write_feedback_zip
+    from ai_grader.results import results_paths
+    summary_path = summary_path or results_paths(project_path)[0]
+    try:
+        written = write_feedback_zip(project_path, summary_path)
+    except (OSError, ValueError) as error:
+        raise ContinueStopped(f"The Brightspace feedback ZIP was not written: {error}") from None
+    say(f"Feedback for Brightspace: results\\{written['path'].name} "
+        f"({counted(written['files'], 'feedback file')}, '{written['file_name']}' in each "
+        "student's submission folder; upload it with Add Feedback Files).")
+    if written["no_folder"]:
+        say(f"  {counted(written['no_folder'], 'student')} without a submission folder in "
+            "submissions\\ got no file: paste their comments from the summary.")
+    if written["no_comment"]:
+        say(f"  {counted(written['no_comment'], 'student')} with an empty comment got no file.")
 
 
 def continue_project(project_path, approve=False, say=print, model=None, out_of=None):
@@ -433,6 +453,9 @@ def continue_project(project_path, approve=False, say=print, model=None, out_of=
         elif key == "grade":
             say("Step 3, grade:")
             _grade(project_path, state, say, model=model)
+        elif key == "feedback":
+            say("Step 3, grade: writing the Brightspace feedback ZIP (no AI request)...")
+            _write_feedback(project_path, say)
         else:
             raise ContinueStopped(f"Unknown step: {key}")
     raise ContinueStopped("Stopped after too many steps; run status to see where things stand.")
