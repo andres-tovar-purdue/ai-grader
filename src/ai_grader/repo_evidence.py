@@ -45,6 +45,7 @@ from ai_grader.archives import (
 from ai_grader.submission_processing import (
     anonymize_folder,
     anonymize_relative_path,
+    checked_view,
     classify_file,
     classmates_for,
     content_key,
@@ -53,6 +54,7 @@ from ai_grader.submission_processing import (
     path_words,
     read_text_file,
     redact_identity,
+    redact_notebook_text,
 )
 
 
@@ -78,6 +80,32 @@ GITHUB_RESERVED_OWNERS = {
     "marketplace", "notifications", "orgs", "pricing", "pulls", "search",
     "settings", "site", "sponsors", "topics", "users",
 }
+
+# Well-known public organizations and libraries. A link to one of them in a
+# notebook or PDF (an issue, the docs, an example) is a reference, not the
+# student's repository: it is neither downloaded nor redacted, so "import
+# numpy" in the student's code stays as written. Extend per computer with
+# GRADER_PUBLIC_GITHUB_OWNERS (comma-separated, for example a course account).
+PUBLIC_GITHUB_OWNERS = {
+    "actions", "altair-viz", "anaconda", "ansys", "anthropics", "apache", "astral-sh",
+    "aws", "bokeh", "conda", "conda-forge", "cvxpy", "dask", "deepmind",
+    "facebook", "facebookresearch", "git", "git-for-windows", "github", "google",
+    "google-deepmind", "google-research", "googlecolab", "holoviz", "huggingface",
+    "ipython", "jupyter", "jupyter-widgets", "jupyterlab", "keras-team", "mathworks",
+    "matplotlib", "microsoft", "mwaskom", "networkx", "numba", "numpy", "nvidia",
+    "openai", "opencv", "optuna", "pallets", "pandas-dev", "plotly", "posit-dev",
+    "psf", "pyansys", "pydata", "pyomo", "pypa", "python", "pytorch", "rstudio",
+    "scikit-image", "scikit-learn", "scikit-optimize", "scipy", "seaborn",
+    "statsmodels", "streamlit", "sympy", "tensorflow", "vega", "xarray",
+}
+
+
+def public_github_owners():
+    """PUBLIC_GITHUB_OWNERS plus any listed in GRADER_PUBLIC_GITHUB_OWNERS."""
+    extra = os.environ.get("GRADER_PUBLIC_GITHUB_OWNERS", "")
+    return PUBLIC_GITHUB_OWNERS | {name.strip().lower() for name in extra.split(",")
+                                   if name.strip()}
+
 
 ENVIRONMENT_FOLDER_NAMES = {".venv", "venv", "env", ".env", "virtualenv",
                             ".virtualenv", ".conda"}
@@ -170,15 +198,17 @@ def find_github_links(text):
 
     Repositories are unique (owner, repo) pairs from https, www, bare
     github.com/owner/repo and git@github.com:owner/repo links. Profiles are
-    owners linked without a repository.
+    owners linked without a repository. GitHub site pages and well-known
+    public organizations (public_github_owners) are not owners.
     """
     repositories, profiles = [], []
     seen_repos, seen_owners = set(), set()
 
     matches = [(m.group(1), m.group(2)) for m in GITHUB_LINK_PATTERN.finditer(text)]
     matches += [(m.group(1), m.group(2)) for m in GITHUB_SSH_PATTERN.finditer(text)]
+    public = public_github_owners()
     for owner, repo in matches:
-        if owner.lower() in GITHUB_RESERVED_OWNERS:
+        if owner.lower() in GITHUB_RESERVED_OWNERS or owner.lower() in public:
             continue
         repo = (repo or "").rstrip(".")
         if repo.lower().endswith(".git"):
@@ -514,10 +544,24 @@ def owner_pattern(owner):
     )
 
 
+def owners_to_redact(identity, owner):
+    """
+    This repository's owner plus every other GitHub account the student
+    linked (identity["repository_owners"]), longest first so "avery-gh" is
+    replaced before "avery". A student who links two accounts (their own
+    repository and a teammate's, say) has both hidden in each repository,
+    as verify_repository_redaction requires.
+    """
+    owners = {owner, *identity.get("repository_owners", ())}
+    return sorted((name for name in owners if owner_forms(name)),
+                  key=lambda name: (-len(name), name.casefold()))
+
+
 def redact(text, identity, owner):
-    # Owner first: an owner such as "avery-gh" contains a name part, which
+    # Owners first: an owner such as "avery-gh" contains a name part, which
     # identity redaction would otherwise rewrite before the owner is found.
-    text = owner_pattern(owner).sub("<repo_owner>", text)
+    for name in owners_to_redact(identity, owner):
+        text = owner_pattern(name).sub("<repo_owner>", text)
     # Other students' names too (a team repository's README lists them).
     return redact_identity(text, identity["username"], identity["full_name"],
                            identity.get("classmates", ()))
@@ -555,18 +599,30 @@ def submission_cutoff(identity):
 
 
 def read_commits(clone_path):
-    """All commits reachable from HEAD, newest first, with committer times."""
-    log = git_output(["log", "--format=%H%x1f%ct%x1f%cI%x1f%B%x1e"], clone_path)
+    """
+    All commits reachable from HEAD, newest first, with committer times.
+
+    Commits are separated by NUL (git log -z), which a commit message can't
+    contain; the message is the last field, so control characters in it
+    (a record separator, CRLF line ends) can't break a record. A record that
+    still can't be read is skipped instead of stopping the whole set-up.
+    """
+    log = git_output(["-c", "log.showSignature=false", "log", "-z",
+                      "--format=%H%x1f%ct%x1f%cI%x1f%B"], clone_path)
     if log is None:
         return []
     commits = []
-    for record in log.split("\x1e"):
-        record = record.strip("\n")
-        if not record:
+    for record in log.split("\x00"):
+        parts = record.strip("\r\n").split("\x1f", 3)
+        if len(parts) != 4:
             continue
-        sha, timestamp, committed_at, message = record.split("\x1f", 3)
-        commits.append({"sha": sha, "timestamp": int(timestamp),
-                        "committed_at": committed_at, "message": message.strip()})
+        sha, timestamp, committed_at, message = parts
+        try:
+            timestamp = int(timestamp)
+        except ValueError:
+            continue
+        commits.append({"sha": sha.strip(), "timestamp": timestamp,
+                        "committed_at": committed_at.strip(), "message": message.strip()})
     return commits
 
 
@@ -636,7 +692,10 @@ def copy_repository_file(source, relative, identity, owner, destination_root):
         "source": REPOSITORY_SOURCE,
     }
     if file_type == "text":
-        record["content"] = redact(read_text_file(source), identity, owner)
+        text = read_text_file(source)
+        record["content"] = (
+            redact_notebook_text(text, lambda part: redact(part, identity, owner))
+            if source.suffix.lower() == ".ipynb" else redact(text, identity, owner))
         record["size_bytes"] = len(record["content"].encode("utf-8"))
         destination.write_text(record["content"], encoding="utf-8")
     else:
@@ -985,13 +1044,20 @@ def verify_repository_redaction(manifest, repository_map):
             entry = {"repositories": entry}
         owners = {item["owner"] for key in ("repositories", "profiles", "candidates")
                   for item in entry.get(key, [])}
-        # Owners are redacted from all of the student's file names and text.
-        evidence = json.dumps(submission["files"], ensure_ascii=False)
+        # Owners are redacted from all of the student's file names and text
+        # (not from notebook pictures, which redaction leaves untouched).
+        files = [checked_view(item) for item in submission["files"]]
+        evidence = json.dumps(files, ensure_ascii=False)
         for owner in owners:
             # An owner too short to redact safely has no forms to look for.
             if owner_forms(owner) and owner_pattern(owner).search(evidence):
+                # Say where (anonymized IDs and paths only, never the owner).
+                where = next((item.get("path", "?") for item in files
+                              if owner_pattern(owner).search(
+                                  json.dumps(item, ensure_ascii=False))), "?")
                 raise RepositoryEvidenceError(
-                    "Repository evidence contains an unredacted repository owner."
+                    "Repository evidence contains an unredacted repository owner "
+                    f"({submission['student_id']}, {where}). Nothing was sent to the AI."
                 )
 
 
@@ -1086,7 +1152,11 @@ def attach_repository_evidence(project_path, submissions, student_map,
             identity = {**student_map[student_id], "classmates": [
                 (username, full_name, True if mentioned else None)
                 for username, full_name, mentioned in classmates_for(student_map, student_id)
-            ]}
+            ], "repository_owners": sorted({
+                *(owner for owner, _ in record["repositories"]),
+                *record.get("profiles", []),
+                *student_map[student_id].get("redacted_repository_owners", []),
+            }, key=str.casefold)}
             statuses.extend(add_repository_evidence(
                 submission, identity, record,
                 project_patterns(project_path, linked),

@@ -76,7 +76,7 @@ def assignment_name(project_path):
 def newest_folders(project_path):
     """
     {username (lower case): the newest submission folder name}, from the
-    private student map, or from submissions\ for maps without folder names.
+    private student map, or from submissions\\ for maps without folder names.
     """
     from ai_grader.submission_processing import parse_brightspace_folder_name
     project_path = Path(project_path)
