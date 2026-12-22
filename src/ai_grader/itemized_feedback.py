@@ -3,10 +3,11 @@ Itemized deductions for the student's final comment.
 
 The instructor wants every lost point explained in the comment that goes to
 Brightspace, with the numbers adding up to the grade. Layout (instructor's
-request, MSPE 49600 P4): an opener chosen by the grade, the short comment,
-then the points, each part separated by a blank line:
+request, MSPE 49600 P4): an opener chosen by the grade and addressed to the
+student by first name (added locally, never sent to a model), the short
+comment, then the points, each part separated by a blank line:
 
-    Good work!
+    Good work, Avery!
 
     <short comment>
 
@@ -237,8 +238,38 @@ def has_opener(comment):
     return bool(match) and len(match.group(0).split()) <= 4
 
 
+def first_name(full_name):
+    """
+    The first word of the name Brightspace gave the student ('Avery Student'
+    -> 'Avery'), with a ZIP's cp437 misreading undone ('Jos├⌐' -> 'José') and
+    surrounding punctuation removed. '' when there is no usable word.
+    """
+    from ai_grader.brightspace_feedback import repaired_name
+    for word in repaired_name(full_name or "").split():
+        word = word.strip(".,;:()[]{}\"'")
+        if any(character.isalpha() for character in word):
+            return word
+    return ""
+
+
+def greeted(text, name):
+    """
+    The opener addressed to the student (instructor's request, 2026-12-21, so
+    he can see in Brightspace that each comment reached the right student):
+    'Very good work!' -> 'Very good work, John!'; 'Thank you for your work on
+    this project.' -> '..., John.' No name: the text as it is.
+    """
+    name = (name or "").strip()
+    text = (text or "").rstrip()
+    if not name or not text:
+        return text
+    if text[-1] in "!.":
+        return f"{text[:-1]}, {name}{text[-1]}"
+    return f"{text}, {name}"
+
+
 def itemized_comment(cell, calculated_grade, approved_total, final_grade, maximum,
-                     comment, adjustment_reason=None):
+                     comment, adjustment_reason=None, first_name=None):
     """
     The student's comment: the opener, the short comment, then the points lost
     and any points added, so the numbers add up to the final grade.
@@ -247,13 +278,20 @@ def itemized_comment(cell, calculated_grade, approved_total, final_grade, maximu
 
     calculated_grade: the grade from the task scores (rounded up by policy);
     approved_total: the instructor's grade; final_grade: after any final
-    adjustment round (curve).
+    adjustment round (curve). first_name: added to the opener (or to the
+    comment's own opening exclamation); it is added here, after every model
+    request, and never sent to a model.
     """
     items, readable = parse_deductions_cell(cell)
     comment = (comment or "").strip()
     instructor_change = round(approved_total - calculated_grade, 6)
     curve = round(final_grade - approved_total, 6)
-    paragraphs = [] if has_opener(comment) else [opener(final_grade, maximum)]
+    if has_opener(comment):
+        own = OPENING_EXCLAMATION.match(comment)
+        comment = greeted(own.group(0).strip(), first_name) + comment[own.end():]
+        paragraphs = []
+    else:
+        paragraphs = [greeted(opener(final_grade, maximum), first_name)]
     if comment:
         paragraphs.append(comment)
     if not items and calculated_grade < maximum - 1e-6:

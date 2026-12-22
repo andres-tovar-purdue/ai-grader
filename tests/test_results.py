@@ -5,10 +5,11 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ai_grader.results import results_paths, results_state, scaled
 from ai_grader.workflow_continue import _write_results
-from ai_grader.workflow_records import save_setting
+from ai_grader.workflow_records import read_record, save_setting, update_record
 from ai_grader.workflow_status import project_state
 
 
@@ -87,7 +88,7 @@ class ResultsTests(unittest.TestCase):
         by_user = {row[1]: row for row in summary[1:]}
         self.assertEqual(by_user["astudent"][2], "82")
         self.assertEqual(by_user["astudent"][3],
-                         "Very good work!\n\nSolid modeling.\n\n"
+                         "Very good work, Avery!\n\nSolid modeling.\n\n"
                          "Points lost: RMSE not reported (-1); Plot axes swapped (-2).")
         self.assertEqual(by_user["jexample"][2], "85")
         detailed = self.rows("detailed")
@@ -105,6 +106,33 @@ class ResultsTests(unittest.TestCase):
         decisions = json.loads(next(self.project.glob(
             "grader/finalizations/run_v001/finalization_v*/decisions.json")).read_text())
         self.assertTrue(decisions["opt_out_review"])
+
+    def test_results_from_before_the_greeting_are_rewritten_with_the_name(self):
+        # Results written before format 3: no name in the opener.
+        with patch("ai_grader.finalization.first_name", return_value=""):
+            self.write()
+            summary, detailed = results_paths(self.project)
+            detailed_rows = self.rows("detailed")
+            header = detailed_rows[0]
+            for row in detailed_rows[1:]:
+                if row[1] == "jexample":
+                    row[header.index("Comment")] = "Outstanding report."
+            with detailed.open("w", encoding="utf-8-sig", newline="") as stream:
+                csv.writer(stream).writerows(detailed_rows)
+            self.write()
+        before = {row[1]: row for row in self.rows("summary")[1:]}
+        self.assertTrue(before["astudent"][3].startswith("Very good work!\n\n"))
+        record = read_record(self.project)
+        update_record(self.project, results={**record["results"], "format": 2})
+        self.assertFalse(results_state(self.project)["format_current"])
+        self.assertFalse(project_state(self.project)["facts"]["results_current"])
+
+        self.write()                                   # What continue does: no AI request.
+        by_user = {row[1]: row for row in self.rows("summary")[1:]}
+        self.assertTrue(by_user["astudent"][3].startswith("Very good work, Avery!\n\n"))
+        self.assertEqual(by_user["jexample"][3], "Outstanding report.")   # Yours, as written.
+        self.assertTrue(project_state(self.project)["facts"]["results_current"])
+        self.assertEqual(results_state(self.project)["edits"], {})
 
     def test_your_grade_reason_and_comment(self):
         self.write()
@@ -126,7 +154,7 @@ class ResultsTests(unittest.TestCase):
         by_user = {row[1]: row for row in self.rows("summary")[1:]}
         self.assertEqual(by_user["astudent"][2], "66")
         self.assertEqual(by_user["astudent"][3],
-                         "Thank you for your work on this project.\n\nSolid modeling.\n\n"
+                         "Thank you for your work on this project, Avery.\n\nSolid modeling.\n\n"
                          "Points lost: RMSE not reported (-1); Plot axes swapped (-2); "
                          "Late submission (-16).")
         self.assertEqual(by_user["jexample"][3], "Outstanding report.")
@@ -145,7 +173,7 @@ class ResultsTests(unittest.TestCase):
         self.write()
         by_user = {row[1]: row for row in self.rows("summary")[1:]}
         self.assertEqual(by_user["astudent"][2], "82")
-        self.assertEqual(by_user["jexample"][3], "Excellent work!\n\nExcellent work.")
+        self.assertEqual(by_user["jexample"][3], "Excellent work, Jordan!\n\nExcellent work.")
 
     def test_grades_typed_in_the_earlier_review_sheet_become_your_grades(self):
         review = self.run_path / "instructor_review_v001.csv"
@@ -168,7 +196,7 @@ class ResultsTests(unittest.TestCase):
         self.assertEqual(by_user["astudent"][2], "96.5")          # 82/85 = 96.47
         self.assertIn("\n\nPoints lost (out of 85): RMSE not reported (-1); Plot axes "
                       "swapped (-2).", by_user["astudent"][3])
-        self.assertEqual(by_user["jexample"][3], "Excellent work!\n\nExcellent work.")
+        self.assertEqual(by_user["jexample"][3], "Excellent work, Jordan!\n\nExcellent work.")
         self.assertEqual(by_user["jexample"][2], "100")
         header = self.rows("detailed")[0]
         self.assertEqual(header[2:4], ["Grade (out of 85)", "Grade (out of 100)"])

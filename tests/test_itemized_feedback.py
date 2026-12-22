@@ -15,8 +15,8 @@ from ai_grader.brightspace import FINAL_CSV_FILENAME
 from ai_grader.cli import main
 from ai_grader.itemized_feedback import (
     LABEL_CACHE_FILENAME, deduction_items, deduction_labels, deductions_cell,
-    display_points, fallback_label, has_opener, itemized_comment, label_problem, opener,
-    parse_deductions_cell,
+    display_points, fallback_label, first_name, greeted, has_opener, itemized_comment,
+    label_problem, opener, parse_deductions_cell,
 )
 from ai_grader.reporting import generate_review_report
 from ai_grader.rounding import apply_rounding
@@ -369,16 +369,60 @@ class ReviewSheetTests(unittest.TestCase):
         final_dir = self.root / "grader" / "finalizations" / "run_v001" / "finalization_v001"
         final = {row["Username"]: row for row in read_rows(final_dir / FINAL_CSV_FILENAME)}
         self.assertEqual(final["asample"]["Comment"], (
-            "Thank you for your work on this project.\n\nSolid work; keep it up.\n\n"
+            "Thank you for your work on this project, Avery.\n\nSolid work; keep it up.\n\n"
             "Points lost: Validation plot has no 45-degree line (-0.5); Validation discussion "
             "is brief (-1); Late submission (-20). Rounded up (+0.5)."))
         self.assertEqual(final["bexample"]["Comment"], (
-            "Excellent work!\n\nSolid work; keep it up.\n\n"
+            "Excellent work, Blake!\n\nSolid work; keep it up.\n\n"
             "Points lost: README has no recommendation (-0.5). Rounded up (+0.5)."))
         for row in final.values():
             self.assertAlmostEqual(100 + sum(parenthesized(row["Comment"])),
                                    float(row[next(k for k in row if "Grade" in k)]))
         self.assertNotIn("couldn't read", output.getvalue())
+        # The first name is added after the model requests and never sent to the model.
+        sent = json.dumps(model.calls)
+        self.assertTrue(model.calls)
+        self.assertNotIn("Avery", sent)
+        self.assertNotIn("Blake", sent)
+
+
+class GreetingTests(unittest.TestCase):
+    """The student's first name in the opener (instructor's request, 2026-12-21)."""
+
+    def test_every_opener_takes_the_name(self):
+        self.assertEqual(greeted("Very good work!", "Avery"), "Very good work, Avery!")
+        self.assertEqual(greeted("Thank you for your work on this project.", "Avery"),
+                         "Thank you for your work on this project, Avery.")
+        self.assertEqual(greeted("Excellent work!", ""), "Excellent work!")
+        self.assertEqual(greeted("Excellent work!", None), "Excellent work!")
+
+    def test_first_name_from_the_brightspace_name(self):
+        self.assertEqual(first_name("Avery Student"), "Avery")
+        self.assertEqual(first_name("Mary Ann Example"), "Mary")
+        self.assertEqual(first_name("Jos\u251c\u2310 Example"), "Jos\u00e9")   # cp437 misread
+        self.assertEqual(first_name("Jos\u00e9 Example"), "Jos\u00e9")
+        self.assertEqual(first_name("(Sam) Example"), "Sam")
+        self.assertEqual(first_name(""), "")
+        self.assertEqual(first_name(None), "")
+
+    def test_comment_opens_with_the_name(self):
+        text, problem = itemized_comment("Plot axes swapped (-2)", 98, 98, 98, 100,
+                                         "Solid modeling.", first_name="Avery")
+        self.assertIsNone(problem)
+        self.assertEqual(text, "Very good work, Avery!\n\nSolid modeling.\n\n"
+                               "Points lost: Plot axes swapped (-2).")
+        text, _ = itemized_comment("", 100, 100, 100, 100, "Clear and complete.",
+                                   first_name="Avery")
+        self.assertEqual(text, "Excellent work, Avery!\n\nClear and complete.")
+
+    def test_the_comments_own_opener_takes_the_name(self):
+        text, _ = itemized_comment("", 100, 100, 100, 100, "Great job! Clear model.",
+                                   first_name="Avery")
+        self.assertEqual(text, "Great job, Avery! Clear model.")
+
+    def test_no_name_keeps_the_earlier_comment(self):
+        self.assertEqual(itemized_comment("", 100, 100, 100, 100, "Clear and complete."),
+                         ("Excellent work!\n\nClear and complete.", None))
 
 
 if __name__ == "__main__":

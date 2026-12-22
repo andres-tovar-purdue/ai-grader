@@ -439,8 +439,8 @@ class RoundTests(unittest.TestCase):
         self.assertEqual((final["user01"]["Grade"], final["user03"]["Grade"],
                           final["user10"]["Grade"]), ("76", "85", "100"))
         self.assertEqual(final["user04"]["Comment"],
-                         "Good work!\n\nSolid model; tighten the report.")
-        self.assertTrue(final["user11"]["Comment"].startswith("Excellent!"))
+                         "Good work, Emery!\n\nSolid model; tighten the report.")
+        self.assertTrue(final["user11"]["Comment"].startswith("Excellent, Lane!"))
         summary_rows = {r["anonymous_student_id"]: r for r in read_rows(csv_path)}
         self.assertEqual((summary_rows["Student_001"]["final_instructor_score"],
                           summary_rows["Student_001"]["final_adjustment"],
@@ -614,7 +614,7 @@ class RoundTests(unittest.TestCase):
                          ["Student Name", "Username", "Grade", "Comment"])
         self.assertEqual((final["user02"]["Grade"], final["user01"]["Grade"]), ("79", "68"))
         self.assertEqual(final["user04"]["Comment"],
-                         "Solid work!\n\nClear model; cite your sources.")
+                         "Solid work, Emery!\n\nClear model; cite your sources.")
         self.assertIn("\n\nYour strongest work was in", final["user01"]["Comment"])
 
 

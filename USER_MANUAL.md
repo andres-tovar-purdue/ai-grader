@@ -268,17 +268,17 @@ Do **not** commit `.env` to Git or share the API key.
 
 **Grades out of another total.** For a rubric worth 85 points that Brightspace grades out of 100, run `python -m ai_grader continue PROJECT_ID --out-of 100` once. The summary then reports each grade out of 100 (rounded to one decimal), the detailed file shows both, and comments say which scale the points use, for example "Points lost (out of 85): ...". `--out-of 0` goes back to the rubric total.
 
-**Student comments.** Each comment has three parts separated by a blank line: an opener chosen by the grade (100%: "Excellent work!"; 90% to under 100%: "Very good work!"; 85% to under 90%: "Good work!"; 80% to under 85%: "Solid work!"; below 80%: "Thank you for your work on this project."), the short comment on the work, and the points lost, which add up to the grade:
+**Student comments.** Each comment has three parts separated by a blank line: an opener chosen by the grade and addressed to the student by first name (100%: "Excellent work, Avery!"; 90% to under 100%: "Very good work, Avery!"; 85% to under 90%: "Good work, Avery!"; 80% to under 85%: "Solid work, Avery!"; below 80%: "Thank you for your work on this project, Avery."), the short comment on the work, and the points lost, which add up to the grade. The first name lets you see in Brightspace that each comment reached the right student. It is the first word of the name in the Brightspace download, added on your computer after every AI request, and never sent to the model:
 
 ```text
-Very good work!
+Very good work, Avery!
 
 Your modeling, GP validation, and recommendation work were complete and well supported. Most lost credit was in Task IV because no repository link was submitted; include the repo link with README and commit history next time.
 
 Points lost: No repository link submitted (-2); No README verifiable (-1); No verifiable commits (-1).
 ```
 
-A late penalty or another change you make appears in the points lost with your Reason ("Late submission (-16)"); points added (rounding in the student's favor) follow the list ("Rounded up (+0.5)."). A comment you rewrite in the detailed file is used exactly as you wrote it. To paste a comment with its blank lines from Excel into Brightspace, copy it from the formula bar (or double-click the cell and select all): copying the cell itself adds quotation marks.
+A late penalty or another change you make appears in the points lost with your Reason ("Late submission (-16)"); points added (rounding in the student's favor) follow the list ("Rounded up (+0.5)."). A comment you rewrite in the detailed file is used exactly as you wrote it (keep or change the name yourself). Results written before the name was added are rewritten with it by the next `continue` (no AI request); check the summary, then upload the new feedback ZIP. To paste a comment with its blank lines from Excel into Brightspace, copy it from the formula bar (or double-click the cell and select all): copying the cell itself adds quotation marks.
 
 **Course grading policy.** A course's standing decisions (for example, "every attempted item keeps at least half its points") live in `projects\_policies\COURSE.md`, where COURSE is the start of the project name (`mspe_49600`). Set-up copies it to the project's `rubric\grading_policy.md`; the rubric drafting and the specification read it, and two settings are enforced in code:
 
@@ -853,17 +853,17 @@ python -m ai_grader finalize-grading ".\projects\PROJECT_ID" --run run_v001 `
     --scores-file ".\projects\PROJECT_ID\grader\grading_runs\run_v001\instructor_review_v001.csv"
 ```
 
-Your `total_instructor_score` is each student's grade. The comment in the final CSV starts with an opener chosen by the grade, then `final_comment`, then every lost point, adding up to the grade (Section 9a, "Student comments"):
+Your `total_instructor_score` is each student's grade. The comment in the final CSV starts with an opener chosen by the grade and addressed to the student by first name, then `final_comment`, then every lost point, adding up to the grade (Section 9a, "Student comments"):
 
 ```text
-Thank you for your work on this project.
+Thank you for your work on this project, Avery.
 
 Solid work; state your recommendation in the README.
 
 Points lost: Validation plot has no 45-degree line (-0.5); validation discussion is brief (-1); Late submission (-20). Rounded up (+0.5).
 ```
 
-The items come from `deductions`. "Rounded up" is the difference between the listed points and the grade AI Grader calculated, which rounds in the student's favor (generous-v1 rounding, and the half-point steps of the listed points). A difference between your grade and the AI grade appears with your `adjustment_reason` (or "Instructor adjustment"), and an adjustment round (curve) as "Final adjustment". A student with full marks and no changes gets the opener and `final_comment`; a `final_comment` that already opens with a short exclamation ("Great job!") gets no second opener. An item AI Grader cannot read as `label (-points)` is kept as written, without the rounding line, and finalization names the student. Review files from earlier versions without a `deductions` column keep `final_comment` as written.
+The items come from `deductions`. "Rounded up" is the difference between the listed points and the grade AI Grader calculated, which rounds in the student's favor (generous-v1 rounding, and the half-point steps of the listed points). A difference between your grade and the AI grade appears with your `adjustment_reason` (or "Instructor adjustment"), and an adjustment round (curve) as "Final adjustment". A student with full marks and no changes gets the opener and `final_comment`; a `final_comment` that already opens with a short exclamation ("Great job!") gets no second opener; the name goes into that exclamation instead ("Great job, Avery!"). An item AI Grader cannot read as `label (-points)` is kept as written, without the rounding line, and finalization names the student. Review files from earlier versions without a `deductions` column keep `final_comment` as written.
 
 Running `generate-report` again for the same run writes the next review file and keeps what you entered in the previous one: your grades, adjustment reasons and comments you edited by hand. AI Grader writes `final_grades_for_brightspace.csv` with **Student Name, Username, Grade, Comment**, and lists (by anonymous ID) every student whose grade differs from the AI grade, for a last check. If your total differs from the sum of the AI's task scores, the difference is recorded in the instructor summary and shown in the student's detailed feedback as "Instructor adjustment to the task total". A blank `total_instructor_score` stops finalization and lists the students.
 
