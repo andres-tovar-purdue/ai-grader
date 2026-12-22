@@ -243,6 +243,14 @@ def archive_section(relative_path, file_info):
     return "\n".join(lines)
 
 
+def is_repository_facts(file_info):
+    """The facts record of a student's repository evidence (not a repository file)."""
+    from ai_grader.repo_evidence import REPOSITORY_SOURCE
+    return (file_info.get("source") == REPOSITORY_SOURCE
+            and "/" not in file_info.get("path", "")
+            and '"github_repository_facts"' in (file_info.get("content") or ""))
+
+
 def spec_uses_repository(spec):
     """True when the rubric mentions GitHub or a repository anywhere."""
     return bool(re.search(r"github|repositor", json.dumps(spec), re.IGNORECASE))
@@ -261,11 +269,13 @@ def build_student_input(spec, submission, student_root, instructions):
     # Files from a GitHub repository the student linked are left out when the
     # rubric has no repository requirement (MSPE 29800 P5: one student's
     # linked repository made the request exceed the model's context window).
-    # Students without repository files get exactly the request they did.
+    # Only a student with downloaded repository files is affected; a student
+    # with just the facts record ("no repository link", added to everyone
+    # once anyone in the class links one) gets exactly the request as before.
     files = submission["files"]
     if not spec_uses_repository(spec):
         left_out = [item for item in files if item.get("source") == REPOSITORY_SOURCE]
-        if left_out:
+        if any(not is_repository_facts(item) for item in left_out):
             files = [item for item in files if item.get("source") != REPOSITORY_SOURCE]
             text_sections.append(
                 "GITHUB REPOSITORY EVIDENCE LEFT OUT:\nThe approved rubric has no GitHub "
