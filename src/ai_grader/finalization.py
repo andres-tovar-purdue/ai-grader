@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ai_grader.brightspace import feedback_body, write_student_outputs
 from ai_grader.grade_adjustment import template_comment
-from ai_grader.itemized_feedback import itemized_comment
+from ai_grader.itemized_feedback import first_name, itemized_comment
 from ai_grader.spec_validation import validate_spec_data, load_json
 from ai_grader.submission_checks import spec_fingerprint
 from ai_grader.rounding import apply_rounding
@@ -246,7 +246,8 @@ def finalize_grading(
             # Every lost point listed, adding up to the final grade (see itemized_feedback).
             final_comment, problem = itemized_comment(
                 decision["deductions"], rounded["final_rounded_grade"], approved_total,
-                final_grade, project_maximum, final_comment, decision.get("adjustment_reason"))
+                final_grade, project_maximum, final_comment, decision.get("adjustment_reason"),
+                first_name=first_name(full_name))
             if problem:
                 itemized_problems.append(student_id)
         found = [(f"task_{number}_feedback", internal_terms(task["feedback"]))

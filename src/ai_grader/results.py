@@ -30,7 +30,8 @@ from ai_grader.workflow_records import file_sha256, read_record, update_record
 RESULTS_FOLDER = "results"
 # Raised when the layout of the files or comments changes, so the next
 # continue rewrites them (no AI request). 2: opener, comment, points lost.
-RESULTS_FORMAT = 2
+# 3: the student's first name in the opener ("Very good work, John!").
+RESULTS_FORMAT = 3
 NAME, USERNAME, AI_GRADE, YOUR_GRADE, REASON, CHECK, COMMENT = (
     "Student Name", "Username", "AI Grade", "Your Grade", "Reason", "Check", "Comment")
 SUMMARY_COLUMNS = [NAME, USERNAME, "Grade", COMMENT]
